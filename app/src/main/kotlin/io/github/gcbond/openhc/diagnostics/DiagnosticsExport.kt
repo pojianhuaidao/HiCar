@@ -2,6 +2,7 @@ package io.github.gcbond.openhc.diagnostics
 
 import android.Manifest
 import android.annotation.TargetApi
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.ContentValues
 import android.content.Context
@@ -39,7 +40,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import io.github.gcbond.openhc.platform.bluetooth.BlePayloadPeek
-import android.bluetooth.BluetoothAdapter
 
 /**
  * 「导出诊断日志」：开头一段摘要（版本、系统、车机型号、关键设置、缺的权限，不含地址和密钥），接着上次崩溃的记录和
@@ -228,7 +228,15 @@ internal object DiagnosticsExport {
      * 车主说「扫码名跟现在不一样」时，对着这行就能判断是蓝牙名那一层还是身份资产那一层在给名。
      */
     private fun deviceNameFact(app: Context): String {
-        val bluetooth = runCatching { BluetoothAdapter.getDefaultAdapter()?.name }.getOrNull()?.takeIf { it.isNotBlank() }
+        // 读蓝牙名要「附近的设备」权限，没给就当作读不到（lint 的 MissingPermission 也按这个检查放行）。
+        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        val bluetooth =
+            if (granted) {
+                runCatching { BluetoothAdapter.getDefaultAdapter()?.name }.getOrNull()?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
         val fallback = when (val loaded = IdentityLoader.load(app)) {
             is IdentityLoader.Result.Loaded -> loaded.assets.host.deviceName
             IdentityLoader.Result.Missing -> "（缺 hicar-identity.json）"
