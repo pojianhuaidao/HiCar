@@ -51,6 +51,7 @@ import io.github.gcbond.openhc.platform.wifi.CarHotspot
 import io.github.gcbond.openhc.platform.wifi.CarHotspotRebuild
 import io.github.gcbond.openhc.platform.wifi.CarHotspotSettings
 import io.github.gcbond.openhc.platform.wifi.CarHotspotSwitch
+import io.github.gcbond.openhc.platform.wifi.LocalHotspotHandle
 import io.github.gcbond.openhc.platform.wifi.LocalHotspotOwner
 import io.github.gcbond.openhc.platform.wifi.MacText
 import io.github.gcbond.openhc.platform.wifi.WifiDirectGroupOwner
@@ -935,10 +936,10 @@ class WirelessController(
         // - 两个都没有：不连，直接把原因提示出来。
         val route = wirelessPrefs.resolveRoute()
         if (route is WirelessRoute.None) {
-            Log.i(TAG, "第 ${current.id} 次无线连接没有可用无线方式：${route.reason}")
+            Log.i(TAG, "第 ${attemptCounter + 1} 次无线连接没有可用无线方式：${route.reason}")
             return blocked(kind, WirelessNotice.StartFailed(route.reason), AutoHold.START_FAILED)
         }
-        Log.i(TAG, "第 ${current.id} 次无线连接的无线方式判定：${route.describe()}")
+        Log.i(TAG, "第 ${attemptCounter + 1} 次无线连接的无线方式判定：${route.describe()}")
         val directGroup = route is WirelessRoute.Direct
         val carHotspot: CarHotspotSettings? = (route as? WirelessRoute.Hotspot)?.settings
         val carHotspotAutoOpen = CarHotspotAutoPreferences(app).enabled
@@ -1439,6 +1440,7 @@ class WirelessController(
                     // 跟车机自己那个热点对不上，手机按连接串连不进来）。
                     Log.i(TAG, "[$id] 热点：读不到车机热点配置，不自建本地热点")
                     events.onFailed("读不到车机热点配置：请先在车机上打开热点")
+                    NoopHotspotHandle
                 }
             },
             // 直连：不开热点、不动车机自己的 WiFi，所以也不排「恢复车机 WiFi」。
@@ -2014,4 +2016,11 @@ class WirelessController(
         return runCatching { adapter.name }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
+}
+
+/** 这次不开热点（读不到车机热点）：交一个什么都不做的句柄，满足会议里「要一次热点」的签名，避免空跑。 */
+private object NoopHotspotHandle : LocalHotspotHandle {
+    override fun start() = Unit
+
+    override fun stop() = Unit
 }
