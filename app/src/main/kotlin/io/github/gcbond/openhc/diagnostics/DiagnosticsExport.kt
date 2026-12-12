@@ -242,9 +242,6 @@ internal object DiagnosticsExport {
                 "$fallback（车机蓝牙名读不到，退回身份资产；给「附近的设备」权限后才用车机自己的名字）"
         }
     }
-        IdentityLoader.Result.Missing -> "缺（这份安装包里没有 assets/hicar-identity.json）"
-        is IdentityLoader.Result.Invalid -> "不能用（${loaded.reason}）"
-    }
 
     /** 安卓 12 起蓝牙扫描/广播要单独授权；`BLUETOOTH_SCAN` 在 12 以下同样用不到，这里按版本直接写「不需要」。 */
     private fun permissionFact(app: Context, permission: String): String {
