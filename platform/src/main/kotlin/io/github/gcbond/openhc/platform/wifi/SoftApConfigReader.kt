@@ -92,10 +92,15 @@ object SoftApConfigReader {
      * ——之前无线连不上就是这么来的。所以读不到就返回 null，由设置页提示车主手填；[romBuiltIn] 只在日志里留个
      * 指纹，供车主拿车机设置里显示的热点名来比对。
      */
-    fun read(context: Context, log: (String) -> Unit = {}, allowBlockingShell: Boolean = false): Result? {
+    fun read(
+        context: Context,
+        log: (String) -> Unit = {},
+        allowBlockingShell: Boolean = false,
+        askShellApproval: Boolean = false,
+    ): Result? {
         val candidates = ArrayList<Result>(5)
         // 本机 ADB（shell 身份）读到的就是系统自己保存的那一份，最可靠，放第一位。
-        adbShell(log, allowBlockingShell)?.let { candidates += it }
+        adbShell(log, allowBlockingShell, askShellApproval)?.let { candidates += it }
         romProperty(log)?.let { candidates += it }
         romConfigFile(log)?.let { candidates += it }
         systemSettings(context, log)?.let { candidates += it }
@@ -128,12 +133,26 @@ object SoftApConfigReader {
      * 热点配置文件和网卡 MAC 对 shell 也都可读。默认只取上次读到的缓存，不在这里等 ADB（连接流程等不起）；
      * [allowBlocking] 为真时（后台预热、导出诊断日志）才现读一次。
      */
-    private fun adbShell(log: (String) -> Unit, allowBlocking: Boolean): Result? {
+    private fun adbShell(log: (String) -> Unit, allowBlocking: Boolean, askApproval: Boolean): Result? {
         val source = ShellHotspotHolder.source ?: return null
-        if (allowBlocking) source.prefetch()
-        val shell = if (allowBlocking) source.read() ?: source.cached() else source.cached()
+        val shell = when {
+            // 车主亲手触发的路径（进设置页、点开始连接、导出诊断）：让车机弹一次「允许调试吗」并等车主点完，
+            // 点过允许这枚钥匙就留在车机里，往后的静默通道也读得到。会阻塞到车主点完或超时，只能在后台线程调。
+            askApproval -> source.readAskingApproval() ?: source.cached()
+            // 后台预热、开机自动：只现读一次，绝不弹授权框。
+            allowBlocking -> {
+                source.prefetch()
+                source.read() ?: source.cached()
+            }
+            else -> source.cached()
+        }
         if (shell == null) {
-            if (allowBlocking) {
+            if (askApproval) {
+                log(
+                    "本机 ADB：申请了调试授权还是没读到热点（车主没点「允许」，或者车机没开网络 ADB）。" +
+                        "车机上点允许后重试一次就能读到；车机侧路径：设置 → 开发者选项 → 无线调试/网络 ADB",
+                )
+            } else if (allowBlocking) {
                 log("本机 ADB：没读到热点配置（车机没开网络 ADB，或者没授权这个应用调试）")
             } else {
                 log("本机 ADB：还没有读到过热点配置，后台读一次再说")

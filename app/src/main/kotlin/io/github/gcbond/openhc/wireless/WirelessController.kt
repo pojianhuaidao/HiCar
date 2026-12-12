@@ -83,6 +83,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import io.github.gcbond.openhc.settings.CarHotspotAutoReader
 
 /**
  * 无线投屏（扫码 → 蓝牙 → 车机开热点 → 投屏）的总调度。进程内唯一（应用对象持有），有连接期间由前台服务
@@ -897,6 +898,16 @@ class WirelessController(
         // 无线这条路以前根本不给麦克风：不声明 mic1，手机就用它自己的麦克风采上行，车内远场又小又飘。
         val micGranted = MicPermission.granted(app)
         val mic = AudioPreferences(app).micSettings(micGranted)
+        // 车主亲手点「开始」的时候，如果还读不到车机热点（车机没授权本应用调试），就趁人在车上让他
+        // 在车机上点一次「允许调试吗」。点过之后这枚钥匙留在车机里，热点名/口令就能自动读到，往后不用再手填。
+        // 用后台线程发起，不会卡住这次连接；热点已经读到过就不会再弹。
+        if (kind == Kind.MANUAL) CarHotspotAutoReader.warmUp(app, askApproval = true)
+
+        // 车机现在叫什么，只认这一个值：二维码的 devicename 和连上后手机列表里的名字（认证应答 CAR_BRAND）都用它，
+        // 两处不再各取各的，否则车主会看到扫码一个名、连上又一个名。
+        val shownName = adapterName(app, adapter)
+        Log.i(TAG, "手机端显示的车机名：${shownName ?: "（蓝牙名为空，退回身份资产里的名字）"}")
+
         val beacon = if (kind == Kind.RECONNECT) null else beaconPlan(kind, adapter)
         if (kind == Kind.AUTO && beacon == null) {
             return blocked(kind, WirelessNotice.StartFailed("发不了 BLE 广播"), AutoHold.ADVERTISING_UNSUPPORTED)
@@ -909,7 +920,7 @@ class WirelessController(
                 trustStore = trustStore,
                 supportsUsb = true,
                 // 二维码里的 devicename 用车机蓝牙适配器的真实名：手机按这个名字记设备，用身份文件里的名字会让它记错/触发改名。
-                bluetoothName = adapterName(app, adapter),
+                bluetoothName = shownName,
                 touchInput = true,
                 mediaKeyInput = MediaKeyPreferences(app).enabled,
                 timeouts = WirelessNetworkPlan.timeouts(),

@@ -34,8 +34,13 @@ internal object CarHotspotAutoReader {
         result
     }
 
-    /** 在后台线程读一次车机热点并更新缓存。已经在读就不重复起线程；已有新缓存时除非 [force] 不重读。 */
-    fun warmUp(context: Context, force: Boolean = false) {
+    /**
+     * 在后台线程读一次车机热点并更新缓存。已经在读就不重复起线程；已有新缓存时除非 [force] 不重读。
+     *
+     * [askApproval] 为真时允许车机弹「允许调试吗」向本应用申请授权（车主已同意）——只给车主亲手触发的路径用：
+     * 进无线设置页、点开始连接、导出诊断。开机自动、后台预热一律传 false，不能把授权框甩到车主脸上。
+     */
+    fun warmUp(context: Context, force: Boolean = false, askApproval: Boolean = false) {
         val app = context.applicationContext
         synchronized(lock) {
             if (reading) return
@@ -43,18 +48,24 @@ internal object CarHotspotAutoReader {
             reading = true
         }
         Thread({
+            if (askApproval) Log.i(TAG, "车主触发的读取：向车机申请调试授权（车机会弹「允许调试吗」，请点允许）")
             val result = runCatching {
                 SoftApConfigReader.read(
                     app,
                     log = { Log.i(TAG, "热点读取：$it") },
                     allowBlockingShell = true,
+                    askShellApproval = askApproval,
                 )
             }.getOrNull()
             Log.i(
                 TAG,
                 "后台读车机热点：" + (
                     result?.let { "读到（${it.source.label}，${it.band?.label ?: "频段未知"}）" }
-                        ?: "没读到（逐路原因见上面「热点读取」行）"
+                        ?: if (askApproval) {
+                            "没读到（已申请调试授权，车主没点允许或车机没开网络 ADB，逐路原因见上面「热点读取」行）"
+                        } else {
+                            "没读到（逐路原因见上面「热点读取」行）"
+                        }
                     ),
             )
             synchronized(lock) {

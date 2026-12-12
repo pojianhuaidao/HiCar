@@ -76,9 +76,19 @@ class WirelessReceiverConfig(
         wifiPhaseConfig(ReceiverConfig.WILDCARD)
     }
 
+    /**
+     * 手机端显示的车机名：**只留这一处来源**。优先车机当前蓝牙名（车主在车机蓝牙设置里看到的就是它），
+     * 拿不到（安卓 12 起没给「附近的设备」权限）才退回身份文件里的名字。
+     *
+     * 二维码的 `devicename` 和认证应答的 `CAR_BRAND` 必须同时用它：0.3.36 及以前两处各取各的，
+     * 手机上扫码看到的名字和连上后列表里显示的名字不是一个，车主一眼就看出对不上。
+     */
+    private fun displayName(): String =
+        bluetoothName?.takeIf { it.isNotBlank() } ?: identity.host.deviceName
+
     /** 二维码内容（[PairingQrCode]），字段来自身份资产、[bluetoothAddress] 和本次的连接码。 */
     fun qrCode(pinCode: String): String =
-        PairingQrCode.build(identity.host, bluetoothAddress, pinCode, supportsUsb, deviceName = bluetoothName ?: identity.host.deviceName)
+        PairingQrCode.build(identity.host, bluetoothAddress, pinCode, supportsUsb, deviceName = displayName())
 
     /**
      * WiFi 阶段内嵌的有线编排器用的配置：本机地址是车机在 WiFi 上的地址。它的控制监听由 [ControlLink.wifi] 决定
@@ -115,12 +125,13 @@ class WirelessReceiverConfig(
 
     /**
      * 认证握手应答里回给手机的车机信息：连接能力（只无线 1，无线和 USB 都支持 3）、完整车型编号、品牌。
-     * 品牌取 `deviceName`，手机端列表显示的就是它（0.3.29 起；以前用 `host.brand`，值是 `car`，手机显示 “Car”）。
+     * 品牌取 [displayName]（车机当前蓝牙名优先），和二维码里的 `devicename` 同源——0.3.29 起手机端列表显示它；
+     * 以前用 `host.brand`，值是 `car`，手机显示 “Car”。
      */
     internal fun authDeviceInfo(): Map<String, String> = linkedMapOf(
         "CONNECT_ABILITY_KEY" to if (supportsUsb) CONNECT_ABILITY_BOTH else CONNECT_ABILITY_WIRELESS,
         "CAR_MODE_ID" to identity.host.fullModel,
-        "CAR_BRAND" to identity.host.deviceName,
+        "CAR_BRAND" to displayName(),
     )
 
     override fun toString() = "WirelessReceiverConfig(画布=${display.width}x${display.height}@${display.fps})"

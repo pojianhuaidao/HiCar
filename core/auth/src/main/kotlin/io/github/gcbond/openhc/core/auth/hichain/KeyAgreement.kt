@@ -339,7 +339,12 @@ internal class StsServer(
     }
 
     fun endResponse(request: StsEndRequest): String {
-        cachedEndResponse?.let { return it }
+        cachedEndResponse?.let {
+            // 0.3.37：手机重发 STS-END 时这里直接回上次的应答、不再验签。17 排查必须看得见这一支，
+            // 否则「本机没验签」会被误读成「验签不过」。
+            AuthDiagnostics.emit("STS-END 命中上一次的应答（本次不重新验签），长度=${it.length} 字符")
+            return it
+        }
         if (!base.canSendEndResponse()) throw HcFailure(HcError.PROTOCOL_STATE_ERROR)
         val signature = decryptPayload(sessionKey, request.authData, myChallenge, KeyAgreementConst.STS_PLAIN_MAX) ?: run {
             AuthDiagnostics.emit(

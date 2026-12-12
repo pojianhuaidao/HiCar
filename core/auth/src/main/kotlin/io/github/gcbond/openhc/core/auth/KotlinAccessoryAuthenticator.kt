@@ -171,6 +171,17 @@ class KotlinAccessoryAuthenticator(
         if (code == HiChainCode.INFORM_MESSAGE) {
             // 对端的错误通知：认证结束，不回包（否则双方会互发通知）。
             // 识别错误通知时字段名区分大小写。
+            // 0.3.37：17 到现在还没定死，缺的正是「手机到底收到了什么」。这里把这一帧错误通知的整条原文
+            // （不截断、不打码）和解析出来的 JSON 一起写进诊断，离线复算 authId / errorCode / payload 时
+            // 不用再猜字段拼法和大小写。
+            AuthDiagnostics.emit("0x8080 错误通知原文（${message.length} 字符）：$message")
+            AuthDiagnostics.emit("0x8080 解析结果：$root")
+            // 手机拒的时候本机走到哪一步，决定了修法：sts 已建说明握手参数已换完，只有 STS-END 验签没过；
+            // sts 还是空说明手机在更早的握手上就否了，得看 PAKE 段。sessionKey 有值说明本机已算出会话密钥。
+            AuthDiagnostics.emit(
+                "0x8080 时本机进度：pake=${pake != null} sts=${sts != null} " +
+                    "sessionKey=${sessionKey?.size ?: -1}B peerTrusted=$peerTrusted 待重配=${pendingPairing != null}",
+            )
             val errorCode = (root["payload"] as? JsonObject)?.get("errorCode").numberAsInt() ?: HcError.INPUT_ERROR.code
             finish()
             // 0.3.22：这里先把本机记录的状态取出来，随失败原因一起带给上层。顺序不能反——标完之后再读，
@@ -396,7 +407,12 @@ class KotlinAccessoryAuthenticator(
         is Parsed.PakeEnd -> pake!!.endResponse(parsed.request).also { sessionKey = pake!!.serviceKey.copyOf() }
         is Parsed.Exchange -> exchange(parsed.request)
         is Parsed.StsStart -> sts!!.startResponse(parsed.request)
-        is Parsed.StsEnd -> sts!!.endResponse(parsed.request).also {
+        is Parsed.StsEnd -> {
+            AuthDiagnostics.emit(
+                "收到 STS-END（手机发来的验收报文）：authData(${parsed.request.authData.size}B)=" +
+                    parsed.request.authData.diagHex(),
+            )
+            sts!!.endResponse(parsed.request).also {
             sessionKey = sts!!.serviceKey.copyOf()
             // 手机回了 ACK（AUTH_ACK）：这是「它真的拿到了本机公钥」的直接证据，比会话进数据通道更硬。
             // 写不进去就按本次没配对处理并回错误通知，别让手机以为配对成功。
@@ -406,6 +422,7 @@ class KotlinAccessoryAuthenticator(
                 pairingNote = (pairingNote ?: "本次配对已写库") + "；STS 流程结束（真机确认待数据通道建立）"
             // 顺手记一下这台手机的最后连接时间（失败不影响认证）。
             runCatching { trustStore.noteConnected(serviceId, peerId) }
+        }
         }
         is Parsed.Response -> when (parsed.code) {
             // 应答类消息会落到新建的客户端子对象上，它还在初始态，原库报协议状态错误。

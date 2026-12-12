@@ -214,7 +214,9 @@ private fun CarHotspotFields(state: WirelessSettingsState) {
     val context = LocalContext.current
     var detected by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
-        CarHotspotAutoReader.warmUp(context)
+        // 车主自己走进了「车机自带热点」这一段：允许车机弹一次「允许调试吗」把授权给本应用，
+        // 点过允许就能自动读出热点名/口令，不用再手填。
+        CarHotspotAutoReader.warmUp(context, askApproval = true)
         repeat(20) {
             // 只认真从车机系统里读到的名称：刷机包内置出厂默认值多半已经过时，显示成「已读到」反而误导车主。
             val reading = CarHotspotAutoReader.cached()?.takeIf { it.confident }

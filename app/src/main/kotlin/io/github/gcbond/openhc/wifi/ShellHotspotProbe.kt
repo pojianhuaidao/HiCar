@@ -3,7 +3,8 @@ package io.github.gcbond.openhc.wifi
 import android.content.Context
 import android.os.SystemClock
 import android.util.Base64
-import android.util.Log
+// 用应用自己的日志（进诊断文件）：热点到底读没读到、授权弹没弹，车主导出的诊断里必须看得见。
+import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.wifi.LocalHotspotRules
 import io.github.gcbond.openhc.platform.wifi.MacText
 import io.github.gcbond.openhc.platform.wifi.ShellHotspot
@@ -22,7 +23,11 @@ import java.util.concurrent.Executors
  * 结果缓存 [TTL_MS]：一次 ADB 往返要一两秒，连接流程等不起，所以热点的名称/密码/BSSID 都从缓存里取（[cached]），
  * 真正的读取放在后台（[prefetch] 或 [read]）。
  *
- * 本应用不再向车机申请调试授权：读取只用已经授权过的钥匙（静默通道），车机没授权就返回缓存，绝不弹「允许调试吗」。
+ * 授权策略（0.3.37 起）：车主已明确同意本应用向车机申请调试授权，所以分两条路——
+ * [read] / [prefetch] 是静默通道，只用已经授权过的钥匙，车机没授权就返回缓存，绝不弹「允许调试吗」（开机自动、
+ * 后台预热走这条，不能把授权框甩到车主脸上）；[readAskingApproval] 才会走 `ask=true`，让车机弹一次「允许调试吗」，
+ * 车主点允许后本应用的钥匙写进车机的 `adb_keys`，此后静默通道也读得到了。车主点了拒绝就冷却
+ * [NO_ASK_COOLDOWN_MS]，这段时间不再弹，免得连着上车连着弹。
  */
 internal class ShellHotspotProbe(
     context: Context,
@@ -42,6 +47,9 @@ internal class ShellHotspotProbe(
     private var latest: ShellHotspot? = null
     private var latestAt = 0L
     private var reading = false
+
+    /** 上次申请调试授权被车主拒掉（或超时）的时刻；冷却期内不再弹「允许调试吗」。 */
+    private var askRefusedAt = 0L
 
     override fun cached(): ShellHotspot? = synchronized(lock) {
         val value = latest ?: return null
@@ -63,9 +71,34 @@ internal class ShellHotspotProbe(
         }
     }
 
-    override fun read(): ShellHotspot? {
+    override fun read(): ShellHotspot? = probe(ask = false)
+
+    /**
+     * 现读一次，允许车机弹「允许调试吗」把授权给本应用。车主点了允许就一路读完并更新缓存；点了拒绝（或超时）
+     * 记下时间，冷却期内再来只走静默通道，不重复弹窗。**阻塞**：最长等车机那边 60 秒，只能在后台线程调。
+     */
+    override fun readAskingApproval(): ShellHotspot? {
+        synchronized(lock) {
+            if (askRefusedAt != 0L && SystemClock.elapsedRealtime() - askRefusedAt < NO_ASK_COOLDOWN_MS) {
+                Log.i(TAG, "上次申请调试授权没被允许，冷却中（${NO_ASK_COOLDOWN_MS / 60_000} 分钟内不再弹），这次只走静默通道")
+                return cached()
+            }
+        }
+        Log.i(TAG, "向车机申请调试授权读热点：车机会弹「允许调试吗」，请点允许（最多等 60 秒）")
+        val value = probe(ask = true)
+        synchronized(lock) { askRefusedAt = if (value == null) SystemClock.elapsedRealtime() else 0L }
+        if (value == null) {
+            Log.i(TAG, "申请调试授权后仍然没读到热点：车主没点允许、或超过了等待时间、或车机不认本应用的钥匙")
+        } else {
+            Log.i(TAG, "申请调试授权后读到热点：本次授权已写进车机，往后静默通道也能读")
+        }
+        return value
+    }
+
+    /** 真正跑一次小程序。[ask] 为真时允许车机弹「允许调试吗」，并且会一直等到车主点完或超时。 */
+    private fun probe(ask: Boolean): ShellHotspot? {
         val command = helper.line(app.applicationInfo.sourceDir, HotspotInfoMain.READ)
-        val output = shell.output(command, false) ?: return cached()
+        val output = shell.output(command, ask) ?: return cached()
         val line = output.lineSequence().map { it.trim() }.firstOrNull { it.startsWith(HotspotInfoMain.HEADER + "|") }
         if (line == null) {
             Log.i(TAG, "小程序没给出热点信息（输出 ${output.length} 字节）")
@@ -140,5 +173,8 @@ internal class ShellHotspotProbe(
 
         /** 缓存多久算过期：够覆盖一次上车连接，车主改完车机热点名也能在几分钟内生效。 */
         const val TTL_MS = 5 * 60_000L
+
+        /** 申请授权被拒后多久不再弹「允许调试吗」：连着上车、连着重试时不重复骚扰车主。 */
+        const val NO_ASK_COOLDOWN_MS = 10 * 60_000L
     }
 }
