@@ -27,6 +27,7 @@ import io.github.gcbond.openhc.R
 import io.github.gcbond.openhc.platform.wifi.LocalHotspotRules
 import io.github.gcbond.openhc.settings.CarHotspotAutoReader
 import io.github.gcbond.openhc.settings.WirelessPreferences
+import io.github.gcbond.openhc.settings.WirelessRouteMode
 import kotlinx.coroutines.delay
 
 /**
@@ -55,8 +56,8 @@ internal class WirelessSettingsState(context: Context) {
     var carHotspotChannel by mutableStateOf(prefs.carHotspotChannel)
         private set
 
-    /** 无线方式：true 走 WiFi 直连组，false 走车机自带热点。 */
-    var directGroup by mutableStateOf(prefs.directGroupMode)
+    /** 无线方式：自动判定 / 车机自带热点 / WiFi 直连组。 */
+    var routeMode by mutableStateOf(prefs.routeMode)
         private set
 
     /** 直连组固定下来的组名（只做展示，口令不显示）。 */
@@ -68,10 +69,15 @@ internal class WirelessSettingsState(context: Context) {
         controller?.onWiredOnlyChanged()
     }
 
-    fun changeDirectGroup(value: Boolean) {
-        if (directGroup == value) return
-        directGroup = value
-        prefs.directGroupMode = value
+    fun changeRouteMode(value: Int) {
+        val mode = when (value) {
+            1 -> WirelessRouteMode.HOTSPOT
+            2 -> WirelessRouteMode.DIRECT
+            else -> WirelessRouteMode.AUTO
+        }
+        if (routeMode == mode) return
+        routeMode = mode
+        prefs.routeMode = mode
         controller?.onWirelessModeChanged()
     }
 
@@ -148,11 +154,15 @@ internal fun ConnectOnBluetoothSetting(state: WirelessSettingsState) {
  */
 @Composable
 internal fun WirelessModeSetting(state: WirelessSettingsState) {
-    val direct = state.directGroup
+    val mode = state.routeMode
     CardChoiceRow(
         title = stringResource(R.string.settings_wireless_mode),
         summary = stringResource(R.string.settings_wireless_mode_summary),
         options = listOf(
+            CardOption(
+                stringResource(R.string.settings_wireless_mode_auto),
+                stringResource(R.string.settings_wireless_mode_auto_text),
+            ),
             CardOption(
                 stringResource(R.string.settings_wireless_mode_car),
                 stringResource(R.string.settings_wireless_mode_car_text),
@@ -163,22 +173,33 @@ internal fun WirelessModeSetting(state: WirelessSettingsState) {
                 stringResource(R.string.settings_wireless_mode_direct_group_tag),
             ),
         ),
-        selected = if (direct) 1 else 0,
+        selected = when (mode) {
+            WirelessRouteMode.AUTO -> 0
+            WirelessRouteMode.HOTSPOT -> 1
+            WirelessRouteMode.DIRECT -> 2
+        },
         // 这条方式自己的设置放在卡片下面的面板里（见 CardChoiceRow）。
         detail = { index ->
             {
-                if (index == 1) {
-                    DetailNote(stringResource(R.string.settings_wireless_mode_direct_group_note))
-                    DetailNote(stringResource(R.string.settings_wireless_direct_group_identity, state.directGroupName))
-                } else {
-                    DetailNote(stringResource(R.string.settings_wireless_mode_car_note))
-                    CarHotspotFields(state)
-                    CarHotspotAutoSetting()
-                    ScanPauseSetting()
+                when (index) {
+                    0 -> {
+                        DetailNote(stringResource(R.string.settings_wireless_mode_auto_note))
+                        CarHotspotFields(state)
+                    }
+                    2 -> {
+                        DetailNote(stringResource(R.string.settings_wireless_mode_direct_group_note))
+                        DetailNote(stringResource(R.string.settings_wireless_direct_group_identity, state.directGroupName))
+                    }
+                    else -> {
+                        DetailNote(stringResource(R.string.settings_wireless_mode_car_note))
+                        CarHotspotFields(state)
+                        CarHotspotAutoSetting()
+                        ScanPauseSetting()
+                    }
                 }
             }
         },
-        onSelect = { state.changeDirectGroup(it == 1) },
+        onSelect = { state.changeRouteMode(it) },
     )
 }
 

@@ -9,7 +9,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.util.Log
+// 0.3.36：热点逐路读取写进应用日志（诊断文件），不能用 android.util.Log，否则导出的文件里没有这些行。
+import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.BuildConfig
 import io.github.gcbond.openhc.IdentityLoader
 import io.github.gcbond.openhc.audio.MicPermission

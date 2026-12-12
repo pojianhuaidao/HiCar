@@ -8,7 +8,8 @@
     <string name="settings_media_keys_summary">用方向盘切歌、暂停手机音乐</string>
 
     <string name="settings_wireless_wired_only_summary">关掉无线，只能插线用</string>
-    <string name="settings_wireless_mode_summary">连不上或画面卡，就换一种试试</string>
+    <string name="settings_wireless_mode_summary">默认自动选，连不上或画面卡可以手动钉死一种</string>
+    <string name="settings_wireless_mode_auto_text">开着热点就走热点，只开 WiFi 就走直连</string>
     <string name="settings_wireless_mode_fixed_summary">本版固定走这条路，不能换</string>
     <string name="settings_wireless_mode_hotspot_text">默认，不用设置；车机原来的 WiFi 会断</string>
     <string name="settings_wireless_mode_direct_text">车机原来的 WiFi 不断</string>

@@ -61,6 +61,8 @@ import io.github.gcbond.openhc.settings.ClarityPreferences
 import io.github.gcbond.openhc.settings.MediaKeyPreferences
 import io.github.gcbond.openhc.settings.WirelessNetworkPreferences
 import io.github.gcbond.openhc.settings.WirelessPreferences
+import io.github.gcbond.openhc.settings.WirelessRoute
+import io.github.gcbond.openhc.settings.WirelessRouteMode
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.startup.BootStartPolicy
 import io.github.gcbond.openhc.trust.FileTrustStore
@@ -521,9 +523,14 @@ class WirelessController(
      */
     fun onWirelessModeChanged() = post {
         // 方式一变就记一条：诊断日志里能看出是谁在什么时候把热点改成了直连组。
-        Log.i(TAG, "设置里切换无线方式：${if (wirelessPrefs.usesWifiDirect) "WiFi 直连组" else "车机自带热点"}")
+        val modeName = when (wirelessPrefs.routeMode) {
+            WirelessRouteMode.AUTO -> "自动判定"
+            WirelessRouteMode.HOTSPOT -> "车机自带热点"
+            WirelessRouteMode.DIRECT -> "WiFi 直连组"
+        }
+        Log.i(TAG, "设置里切换无线方式：$modeName（下次连接生效）")
         syncHotspotStandby()
-        refreshIdleStatus(if (wirelessPrefs.usesWifiDirect) "切到 WiFi 直连组" else "切到车机自带热点")
+        refreshIdleStatus("切到$modeName")
     }
 
     /** 设置里切了「自动连接手机」。 */
@@ -922,11 +929,18 @@ class WirelessController(
         }
 
         cancelAutoRetry()
-        // 无线方式两条路，都在原版 HiCar 里走过，由设置里的「无线方式」定：
-        // - WiFi 直连组：车机建 P2P 组做组主，手机按组主加入；
-        // - 车机自带热点：车机系统里那个热点本来就开着，手机按普通终端加入（本应用只读它，不改车机热点设置）。
-        val directGroup = wirelessPrefs.usesWifiDirect
-        val carHotspot: CarHotspotSettings? = wirelessPrefs.carHotspotSettings()
+        // 无线方式按现场自动判定（设置里也能手动钉死）：
+        // - 车机热点开着：走车机自带热点，复用它的名称和密码，不改车机热点设置；
+        // - 热点没开、车机 WiFi 开着：走 WiFi 直连组，车机建 P2P 组做组主；
+        // - 两个都没有：不连，直接把原因提示出来。
+        val route = wirelessPrefs.resolveRoute()
+        if (route is WirelessRoute.None) {
+            Log.i(TAG, "第 ${current.id} 次无线连接没有可用无线方式：${route.reason}")
+            return blocked(kind, WirelessNotice.StartFailed(route.reason), AutoHold.START_FAILED)
+        }
+        Log.i(TAG, "第 ${current.id} 次无线连接的无线方式判定：${route.describe()}")
+        val directGroup = route is WirelessRoute.Direct
+        val carHotspot: CarHotspotSettings? = (route as? WirelessRoute.Hotspot)?.settings
         val carHotspotAutoOpen = CarHotspotAutoPreferences(app).enabled
         val carHotspotRebuild = wirelessPrefs.carHotspotRebuild
         val current = Attempt(
@@ -1421,9 +1435,10 @@ class WirelessController(
                         Log.i(TAG, "[$id] 车机热点：$it")
                     }
                 } else {
-                    // 收尾已经开始（停止之前排着的认证通过才走到这里）：别把收尾马上要排的复查取消掉。
-                    if (!tearingDown) wifiRestore.onHotspotRequested()
-                    LocalHotspotOwner.get(app).create(events) { Log.i(TAG, "[$id] 热点：$it") }
+                    // 0.3.36：读不到车机热点就报错，不再自己开一个随机的本地热点（自建会换掉名称和密码，
+                    // 跟车机自己那个热点对不上，手机按连接串连不进来）。
+                    Log.i(TAG, "[$id] 热点：读不到车机热点配置，不自建本地热点")
+                    events.onFailed("读不到车机热点配置：请先在车机上打开热点")
                 }
             },
             // 直连：不开热点、不动车机自己的 WiFi，所以也不排「恢复车机 WiFi」。
@@ -1943,17 +1958,12 @@ class WirelessController(
         // 车机主动回连要等车机连上手机的蓝牙控制通道才开：手机不在旁边时不顶掉车机自己的 WiFi。
         // 建直连组的连接不开热点（开热点会停掉车机 WiFi，组就建不起来了）。
         // 用车机自带热点的连接也不开：开本地热点会把车主开的热点挤掉。
-        val wanted = current != null && !current.directGroup && current.carHotspot == null &&
-            (current.kind != Kind.RECONNECT || current.phoneSeen) &&
-            !wirelessPrefs.wiredOnly && !wiredActive()
+        // 0.3.36：热点一律复用车主开着的车机热点，不再自建本地热点，所以这里不再预热。
+        val wanted = false
         if (wanted == hotspotStandby) return
         hotspotStandby = wanted
-        if (wanted) {
-            warmHotspot()
-        } else {
-            LocalHotspotOwner.existing()?.coolDown()
-            wifiRestore.onConnectionOver(userStopped = lastEndByUser)
-        }
+        LocalHotspotOwner.existing()?.coolDown()
+        wifiRestore.onConnectionOver(userStopped = lastEndByUser)
     }
 
     /** 申请把热点开好留着；之前排的「恢复车机 WiFi」复查作废（WiFi 马上又会被热点顶掉）。 */

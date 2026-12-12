@@ -2,11 +2,13 @@ package io.github.gcbond.openhc.settings
 
 import android.content.Context
 import androidx.core.content.edit
+import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.wifi.CarHotspotSettings
 import io.github.gcbond.openhc.platform.wifi.DirectGroupRules
 import io.github.gcbond.openhc.platform.wifi.LocalHotspotOwner
 import io.github.gcbond.openhc.platform.wifi.LocalHotspotRules
 import io.github.gcbond.openhc.platform.wifi.WifiBand
+import io.github.gcbond.openhc.platform.wifi.WifiStatus
 import java.security.SecureRandom
 import kotlin.random.asKotlinRandom
 
@@ -52,15 +54,90 @@ class WirelessPreferences(context: Context) {
      * 车机自带热点那条备选路已删：实车日志显示手机只认 P2P 组主（`AddPeerRoleGoAbility`、`LegacyConnectGroup`），
      * 备选走不通，留在设置里只会让车主选错。写入口保留（设置页不再提供切换），写进去也是 `true`。
      */
+    /** 无线方式：自动判定（默认）/ 强制车机热点 / 强制直连组，设置页可以手动切。 */
+    var routeMode: WirelessRouteMode
+        get() = when (prefs.getString(ROUTE_MODE_KEY, null)) {
+            WirelessRouteMode.HOTSPOT.key -> WirelessRouteMode.HOTSPOT
+            WirelessRouteMode.DIRECT.key -> WirelessRouteMode.DIRECT
+            else -> WirelessRouteMode.AUTO
+        }
+        set(value) = prefs.edit { putString(ROUTE_MODE_KEY, value.key) }
+
+    /** 旧开关，等价于「手动选了直连组」。 */
     var directGroupMode: Boolean
-        get() = prefs.getBoolean(KEY_DIRECT_GROUP, false)
-        set(value) = prefs.edit { putBoolean(KEY_DIRECT_GROUP, value) }
+        get() = routeMode == WirelessRouteMode.DIRECT
+        set(value) {
+            routeMode = if (value) WirelessRouteMode.DIRECT else WirelessRouteMode.AUTO
+        }
 
     /** 走直连组时为 true。 */
-    val wifiDirect: Boolean get() = directGroupMode
+    val wifiDirect: Boolean get() = routeMode == WirelessRouteMode.DIRECT
 
-    /** 走直连组时为 true：这时 [carHotspotSettings] 返回 null，连接按直连组走。 */
-    val usesWifiDirect: Boolean get() = if (directGroupMode) true else detectCarHotspot() == null
+    /**
+     * 这次连接走哪条无线方式，按现场状态判：
+     * 1. 设置里手动选了直连组 / 车机热点，就按选择走；
+     * 2. 自动：读得到车机热点就走车机热点（复用它的名称和密码，不改车机热点）；
+     * 3. 热点读不到、车机 WiFi 开着，就走直连组（车机建组做组主）；
+     * 4. 两个都没有，返回 [WirelessRoute.None]，上层直接提示，不乱连。
+     *
+     * 每次判定都往应用日志写一行「无线方式判定」，把结论和原因记下来。
+     */
+    fun resolveRoute(): WirelessRoute {
+        val mode = routeMode
+        if (mode == WirelessRouteMode.DIRECT) {
+            logWirelessVerdict(direct = true, hotspotName = null, note = "手动选了直连组，不进热点判定")
+            return WirelessRoute.Direct("设置里手动选了 WiFi 直连组")
+        }
+        val hotspot = detectCarHotspot()
+        if (hotspot != null) {
+            logWirelessVerdict(
+                direct = false,
+                hotspotName = hotspot.networkName,
+                note = "读到车机热点，复用它的名称和密码",
+            )
+            return WirelessRoute.Hotspot(hotspot, "车机热点已开，复用它的名称和密码")
+        }
+        if (mode == WirelessRouteMode.HOTSPOT) {
+            logWirelessVerdict(direct = false, hotspotName = null, note = "手动选了车机热点，但读不到热点配置")
+            return WirelessRoute.None("手动选了车机热点，但读不到热点配置：请先在车机上打开热点")
+        }
+        val wifiOn = runCatching { WifiStatus.read(appContext).wifiEnabled }.getOrDefault(false)
+        return if (wifiOn) {
+            logWirelessVerdict(direct = true, hotspotName = null, note = "热点没读到，车机 WiFi 开着，走直连组")
+            WirelessRoute.Direct("热点没开、车机 WiFi 开着，走直连组")
+        } else {
+            logWirelessVerdict(direct = false, hotspotName = null, note = "热点和 WiFi 都没开，这次不连")
+            WirelessRoute.None("车机热点和 WiFi 都没开：开一个就能连（热点自动复用，WiFi 走直连组）")
+        }
+    }
+
+    /** 走直连组时为 true：这时 [carHotspotSettings] 返回 null。 */
+    val usesWifiDirect: Boolean get() = resolveRoute() is WirelessRoute.Direct
+
+    /** 上一次打过的判定行：内容没变就不再重复写日志。 */
+    @Volatile
+    private var lastVerdictLine: String? = null
+
+    /** 把「无线方式判定」四路输入与结论写进应用日志（进诊断文件，不用 logcat）。 */
+    private fun logWirelessVerdict(direct: Boolean, hotspotName: String?, note: String) {
+        val manual = manualCarHotspotSettings() != null
+        val opened = openedHotspotSettings() != null
+        val cached = CarHotspotAutoReader.cached()
+        val cachedFact = when {
+            cached == null -> "无"
+            !cached.confident -> "不可信（${cached.source.label}）"
+            cached.networkName.isEmpty() -> "名称空（${cached.source.label}）"
+            else -> "可用（${cached.source.label}）"
+        }
+        val line = "无线方式判定：直连=$direct，手填热点=" + yesNo(manual) +
+            "，本进程热点=" + yesNo(opened) + "，自动读取缓存=$cachedFact" +
+            "，热点名=" + (hotspotName?.let { "有（${it.length} 字）" } ?: "无") + " → $note"
+        if (line == lastVerdictLine) return
+        lastVerdictLine = line
+        Log.i(HOTSPOT_TAG, line)
+    }
+
+    private fun yesNo(value: Boolean) = if (value) "是" else "否"
 
     /** 无线方式是不是「车机自带热点」：走直连组时为 false。 */
     val carHotspot: Boolean get() = !usesWifiDirect
@@ -119,7 +196,7 @@ class WirelessPreferences(context: Context) {
      * 走系统属性、配置文件、系统设置几层兜底，只读）。都拿不到就返回 null，这次仍按直连组走。
      */
     /** 本次连接要用的车机热点配置：走直连组时为 null（上层据此建直连组）。 */
-    fun carHotspotSettings(): CarHotspotSettings? = if (usesWifiDirect) null else detectCarHotspot()
+    fun carHotspotSettings(): CarHotspotSettings? = (resolveRoute() as? WirelessRoute.Hotspot)?.settings
 
     /** 车机热点到底拿不拿得到（手填 → 系统里存的 → 本进程自己开好的），与本次走哪条路无关。 */
     private fun detectCarHotspot(): CarHotspotSettings? {
@@ -291,6 +368,9 @@ class WirelessPreferences(context: Context) {
         const val DEFAULT_SLEEP_STOP_MINUTES = 10
         const val MAX_SLEEP_STOP_MINUTES = 120
 
+        /** 无线方式判定与热点读取共用的日志 tag（和 [CarHotspotAutoReader] 一致，诊断文件里一眼能串起来）。 */
+        private const val HOTSPOT_TAG = "HiCar-Hotspot"
+
         private const val FILE = "hicar-wireless"
         private const val KEY_WIRED_ONLY = "wired_only"
         private const val KEY_WIRED_OFF = "wired_off"
@@ -333,3 +413,32 @@ class WirelessPreferences(context: Context) {
         private const val KEY_SLEEP_STOP_MINUTES = "sleep_stop_minutes"
     }
 }
+
+/** 无线方式的三种选择：自动判定 / 强制车机热点 / 强制直连组。 */
+enum class WirelessRouteMode(val key: String) {
+    AUTO("auto"),
+    HOTSPOT("hotspot"),
+    DIRECT("direct"),
+}
+
+/** 自动判定出来的实际路线。 */
+sealed class WirelessRoute {
+    /** 走车机自带热点：复用 [settings] 里的名称和密码，不改车机热点。 */
+    data class Hotspot(val settings: CarHotspotSettings, val note: String) : WirelessRoute()
+
+    /** 走 WiFi 直连组：车机建组做组主。 */
+    data class Direct(val note: String) : WirelessRoute()
+
+    /** 热点和 WiFi 都没有：给提示，不建立连接。 */
+    data class None(val reason: String) : WirelessRoute()
+
+    /** 这次判定的结果，写日志用。 */
+    fun describe(): String = when (this) {
+        is Hotspot -> "车机自带热点（${settings.networkName}）：$note"
+        is Direct -> "WiFi 直连组：$note"
+        is None -> "没有可用无线方式：$reason"
+    }
+}
+
+/** 无线方式设置的存储键。 */
+private const val ROUTE_MODE_KEY = "wireless_route_mode"

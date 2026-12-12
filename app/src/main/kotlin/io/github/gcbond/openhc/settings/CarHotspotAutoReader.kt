@@ -2,7 +2,9 @@ package io.github.gcbond.openhc.settings
 
 import android.content.Context
 import android.os.SystemClock
-import android.util.Log
+// 0.3.36：热点逐路读取必须用应用自己的日志（进诊断文件）。原来用 android.util.Log，诊断文件只收应用日志，
+// 「热点读取：…」这些行一条都没落进去，车主导出的日志里看不出热点到底是哪一层被拒。
+import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.wifi.SoftApConfigReader
 
 /**
