@@ -190,8 +190,11 @@ class EnsuredLocalIdentity(val identity: LocalIdentity, val created: Boolean, va
  * @param selfKeyFingerprint 本次本机公钥指纹；与 [selfAuthId] 对不上就说明身份库有错位。
  * @param peerAuthId 本次对端（手机）authId。
  * @param firstVideoFrameAt 首帧视频建立的时刻；null 表示只认证成功、没投上屏（下次不该按已确认处理）。
+ * 刻意**不用 data class**：本模块被 AnimalSniffer 按 Android API 签名检查，data class 里有 `Int` 字段会生成
+ * `Integer.hashCode(int)`（Java 8 API）而把 `core:auth:animalsnifferMain` 打红；本类只用于诊断与落盘，
+ * 不需要 equals/hashCode/解构，保持与本文件其它值对象（[EnsuredLocalIdentity]、[LocalAuthId]）同一写法。
  */
-data class SessionMaterial(
+class SessionMaterial(
     val succeededAt: Long,
     val mode: String,
     val keyLength: Int,
