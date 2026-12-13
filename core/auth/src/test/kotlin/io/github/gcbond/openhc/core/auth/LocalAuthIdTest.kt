@@ -286,8 +286,9 @@ class LocalAuthIdTest {
         assertTrue(settledText.contains("身份公钥指纹="))
         assertTrue(settledText.contains("本次新生身份=否"))
 
-        // 2) 本次 init 才新生身份（清数据后首次、或库里只剩 0.3.25 风格旧身份）：诊断要标「是」——
-        //    这时的 17 一定是手机那边还留着旧公钥，只能重配，不用去查报文。
+        // 2) 库里只剩 0.3.25 风格旧身份（authId 就是原始 deviceId、不按前缀派生）：0.3.43 起本机不再因认证失败
+        //    重建身份，这里只会「换号不换钥」升级一次 authId（rekeyed），诊断的「本次新生身份」必须仍是「否」——
+        //    把 rekeyed 当新生会让人误以为要等手机重配，而实际沿用着同一把长期密钥。
         val paired = InMemoryTrustStore()
         pair(paired, TestPhone.Store())
         val legacy = InMemoryTrustStore(
@@ -306,7 +307,7 @@ class LocalAuthIdTest {
                 .filterIsInstance<AccessoryAction.Failed>().single().failure,
         )
         assertTrue(upgradedFailure.selfAuthId!!.startsWith(prefix))
-        assertTrue(upgradedFailure.selfIdentityNew!!)
-        assertTrue(upgradedFailure.toString().contains("本次新生身份=是"))
+        assertFalse(upgradedFailure.selfIdentityNew!!)
+        assertTrue(upgradedFailure.toString().contains("本次新生身份=否"))
     }
 }
