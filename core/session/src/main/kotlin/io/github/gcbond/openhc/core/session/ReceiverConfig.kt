@@ -3,6 +3,7 @@ package io.github.gcbond.openhc.core.session
 import io.github.gcbond.openhc.core.auth.HiCarAuthConfig
 import io.github.gcbond.openhc.core.auth.LocalAuthId
 import io.github.gcbond.openhc.core.auth.TrustStore
+import io.github.gcbond.openhc.core.common.identity.HostIdentity
 import io.github.gcbond.openhc.core.common.identity.IdentityAssets
 import io.github.gcbond.openhc.core.dmsdp.DmsdpConfig
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioCodec
@@ -77,9 +78,21 @@ class ReceiverConfig(
      * 声明了手机录音时就改用车机麦克风，车机采不到时对方听不到，所以默认关，由应用按设置和录音权限打开。
      */
     val mic: MicSettings? = null,
+    /**
+     * 0.3.38：报给手机的车机名。null 表示直接用身份资产里的 `host.deviceName`（有线路径照旧）。
+     *
+     * 无线路径传车机当前蓝牙名进来：二维码的 `devicename`、认证应答的 `CAR_BRAND`、会话里 101 设备信息的
+     * `deviceName`/`btName`、102 服务声明的 `deviceName` 必须同一个值。0.3.37 只统一了前两处，101/102 还是
+     * 身份资产里的旧名，手机「直接收到」看到的名字和扫码后看到的名字不是一个。
+     */
+    val hostName: String? = null,
 ) {
     /** 本机 deviceId（64 位大写十六进制）：认证里的本机身份、设备会话里的本机标识都用它。 */
     val deviceId: String = NearbySession.deviceId(identity.host, bluetoothAddress)
+
+    /** 报给手机的身份：只把显示名换掉，车型编号、品牌、密钥材料一律不动。 */
+    private val hostForPhone: HostIdentity =
+        if (hostName.isNullOrBlank()) identity.host else identity.host.copy(deviceName = hostName)
 
     /**
      * 0.3.26：认证身份（authId）的设备派生前缀 = [deviceId] 前 56 位。
@@ -115,7 +128,7 @@ class ReceiverConfig(
         HiCarAuthConfig(identity.authService, deviceId, authEnvelopeVersion, pin, authIdPrefix = authIdPrefix)
 
     internal fun dmsdpConfig(phoneIp: String, phoneVersion: String? = null): DmsdpConfig = DmsdpConfig(
-        host = identity.host,
+        host = hostForPhone,
         deviceId = deviceId,
         bluetoothMac = bluetoothText,
         localIp = localIp,
@@ -157,7 +170,7 @@ class ReceiverConfig(
     internal fun authDeviceInfo(): Map<String, String> = linkedMapOf(
         "CONNECT_ABILITY_KEY" to CONNECT_ABILITY_WIRED,
         "CAR_MODE_ID" to identity.host.fullModel,
-        "CAR_BRAND" to identity.host.deviceName,
+        "CAR_BRAND" to hostForPhone.deviceName,
     )
 
     override fun toString() =

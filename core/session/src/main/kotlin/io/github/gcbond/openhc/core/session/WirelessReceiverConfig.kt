@@ -80,8 +80,9 @@ class WirelessReceiverConfig(
      * 手机端显示的车机名：**只留这一处来源**。优先车机当前蓝牙名（车主在车机蓝牙设置里看到的就是它），
      * 拿不到（安卓 12 起没给「附近的设备」权限）才退回身份文件里的名字。
      *
-     * 二维码的 `devicename` 和认证应答的 `CAR_BRAND` 必须同时用它：0.3.36 及以前两处各取各的，
-     * 手机上扫码看到的名字和连上后列表里显示的名字不是一个，车主一眼就看出对不上。
+     * 0.3.38 起四处必须同时用它：二维码的 `devicename`、认证应答的 `CAR_BRAND`、会话里 101 设备信息的
+     * `deviceName`/`btName`、102 服务声明的 `deviceName`。0.3.37 只统一了前两处，后两处（即手机连上后
+     * 「直接收到」的那一份）还是身份资产里的旧名，手机上仍是扫码一个名、连上另一个名。
      */
     private fun displayName(): String =
         bluetoothName?.takeIf { it.isNotBlank() } ?: identity.host.deviceName
@@ -99,6 +100,7 @@ class WirelessReceiverConfig(
         bluetoothAddress = bluetoothAddress,
         localIp = localIp,
         controlPort = UNUSED_CONTROL_PORT,
+        hostName = displayName(),
         display = display,
         authEnvelopeVersion = authEnvelopeVersion,
         trustStore = trustStore,

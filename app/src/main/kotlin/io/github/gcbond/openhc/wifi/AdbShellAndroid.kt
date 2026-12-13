@@ -39,10 +39,19 @@ internal class LocalAdbShell(private val context: Context, private val tag: Stri
             return socket.use { runOn(it, keys, command, mayAsk = false, handshakeMillis = HANDSHAKE_TIMEOUT_MS) }
         }
         // 请求授权：这条连接只用来让车机弹框，留到最后再关。
-        val prompt = open() ?: return null
+        val prompt = open()
+        if (prompt == null) {
+            // 0.3.38：这里是「车主说车机上根本没弹允许调试」的第一现场。以前直接 return null，
+            // 日志里只看到上层一句「没读到」，看不出是连不上 5555 还是握手被拒。
+            Log.i(tag, "本机 $LOCALHOST:$PORT 连不上（$lastConnectError），弹不出「允许调试吗」")
+            return null
+        }
         try {
             val first = runOn(prompt, keys, command, mayAsk = true, handshakeMillis = OFFER_WAIT_MS)
-            if (first != null) return first
+            if (first != null) {
+                Log.i(tag, "本机 ADB 已授权，命令跑通")
+                return first
+            }
             Log.i(tag, "已请求车机授权，等车主点「允许」")
             val deadline = System.currentTimeMillis() + APPROVAL_TIMEOUT_MS
             while (System.currentTimeMillis() < deadline) {
@@ -53,8 +62,12 @@ internal class LocalAdbShell(private val context: Context, private val tag: Stri
                     return null
                 }
                 val result = once(keys, command)
-                if (result != null) return result
+                if (result != null) {
+                    Log.i(tag, "车主点了允许，命令跑通")
+                    return result
+                }
             }
+            Log.i(tag, "等了 ${APPROVAL_TIMEOUT_MS / 1000} 秒没等到授权（每 ${APPROVAL_POLL_MS / 1000} 秒重连一次，最后一次：$lastConnectError）")
             return null
         } finally {
             prompt.close()
@@ -66,12 +79,19 @@ internal class LocalAdbShell(private val context: Context, private val tag: Stri
         return socket.use { runOn(it, keys, command, mayAsk = false, handshakeMillis = HANDSHAKE_TIMEOUT_MS) }
     }
 
+    /** 上一次 [open] 失败的原因，只给上层日志用；成功后清空。 */
+    private var lastConnectError: String = "没连过"
+
     private fun open(): Socket? {
         val socket = Socket()
         return try {
             socket.connect(InetSocketAddress(InetAddress.getByName(LOCALHOST), PORT), CONNECT_TIMEOUT_MS)
+            lastConnectError = "连上了"
             socket
         } catch (e: IOException) {
+            // 连不上就是「车机没开网络 ADB」或者「这版系统不给外部 shell 连本机」，
+            // 区别全在异常类型和消息里（Connection refused / Permission denied / timeout）。
+            lastConnectError = "${e.javaClass.simpleName}（${e.message ?: "无消息"}）"
             socket.close()
             null
         }
@@ -96,7 +116,11 @@ internal class LocalAdbShell(private val context: Context, private val tag: Stri
                     Log.i(tag, "车机只接受无线调试（TLS），这条路走不通")
                     null
                 }
-                AdbClient.Access.FAILED -> null
+                // 0.3.38：以前这里是静默 null，日志里看不出握手是怎么失败的。
+                AdbClient.Access.FAILED -> {
+                    Log.i(tag, "车机 ADB 握手没通过（钥匙没被接受，也没弹授权框）")
+                    null
+                }
             }
         } catch (e: IOException) {
             Log.w(tag, "车机 ADB 跑命令出错：${e.javaClass.simpleName}")

@@ -906,7 +906,10 @@ class WirelessController(
         // 车机现在叫什么，只认这一个值：二维码的 devicename 和连上后手机列表里的名字（认证应答 CAR_BRAND）都用它，
         // 两处不再各取各的，否则车主会看到扫码一个名、连上又一个名。
         val shownName = adapterName(app, adapter)
-        Log.i(TAG, "手机端显示的车机名：${shownName ?: "（蓝牙名为空，退回身份资产里的名字）"}")
+        // 0.3.38：名字只有一个来源，四个出口都跟着它——二维码 devicename、握手应答 CAR_BRAND、
+        // 会话里 101 设备信息（deviceName/btName）、102 服务声明。0.3.37 漏了后两个，手机「直接收到」看到的
+        // 还是身份资产里的旧名，于是扫码一个名、连上另一个名。
+        Log.i(TAG, "手机端显示的车机名：${shownName ?: "（蓝牙名为空，退回身份资产里的名字）"}（二维码/CAR_BRAND/101/102 同源）")
 
         val beacon = if (kind == Kind.RECONNECT) null else beaconPlan(kind, adapter)
         if (kind == Kind.AUTO && beacon == null) {

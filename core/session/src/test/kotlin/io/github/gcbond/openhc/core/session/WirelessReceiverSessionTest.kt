@@ -749,6 +749,30 @@ class WirelessReceiverSessionTest {
     }
 
     @Test
+    fun carNameComesFromOneSource() {
+        // 0.3.38：车机当前蓝牙名是唯一来源——二维码 devicename、CAR_BRAND、会话里 101 设备信息（deviceName/btName）
+        // 与 102 服务声明必须同一个值，否则手机上扫码一个名、连上又一个名。
+        val name = "uis7870sc_2h10_nosec"
+        val base = WirelessSynthetic.config()
+        val config = WirelessReceiverConfig(
+            identity = Synthetic.IDENTITY,
+            bluetoothAddress = Synthetic.BLUETOOTH,
+            display = base.display,
+            trustStore = InMemoryTrustStore(),
+            bluetoothName = name,
+            timeZone = TimeZone.getTimeZone("UTC"),
+            pin = WirelessSynthetic.PIN,
+        )
+        assertEquals(name, config.authDeviceInfo()["CAR_BRAND"])
+        assertTrue(config.qrCode(WirelessSynthetic.PIN).contains("devicename=$name"))
+        val session = config.wifiPhaseConfig(Synthetic.LOCAL_IP)
+        assertEquals(name, session.authDeviceInfo()["CAR_BRAND"])
+        assertEquals(name, session.dmsdpConfig(phoneIp = Synthetic.PHONE_IP).host.deviceName)
+        // 不给蓝牙名时照旧退回身份资产，别把有线路径一起改了。
+        assertEquals(Synthetic.IDENTITY.host.deviceName, base.wifiPhaseConfig(Synthetic.LOCAL_IP).dmsdpConfig(Synthetic.PHONE_IP).host.deviceName)
+    }
+
+    @Test
     fun configIsValidatedUpFront() {
         val config = WirelessSynthetic.config()
         assertEquals(NearbySession.deviceId(Synthetic.IDENTITY.host, Synthetic.BLUETOOTH), config.deviceId)

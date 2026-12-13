@@ -223,8 +223,9 @@ internal object DiagnosticsExport {
      * 方便对照手机端到底显示哪一个。
      */
     /**
-     * 手机端记这台车用的名字：0.3.37 起收敛到一处——车机当前蓝牙名优先，读不到才退回身份资产里的 deviceName，
-     * 二维码的 `devicename` 和握手应答的 `CAR_BRAND` 都用它。这里把两边的底牌都打出来：
+     * 手机端记这台车用的名字：0.3.37 起收敛到一处——车机当前蓝牙名优先，读不到才退回身份资产里的 deviceName。
+     * 0.3.38 把漏掉的两处补齐：会话里 101 设备信息的 `deviceName`/`btName`、102 服务声明的 `deviceName`
+     * （手机「直接收到」看到的就是这两处），与二维码 `devicename`、握手应答 `CAR_BRAND` 同一个值。
      * 车主说「扫码名跟现在不一样」时，对着这行就能判断是蓝牙名那一层还是身份资产那一层在给名。
      */
     private fun deviceNameFact(app: Context): String {
@@ -244,7 +245,7 @@ internal object DiagnosticsExport {
         }
         return when {
             bluetooth != null ->
-                "$bluetooth（取自车机当前蓝牙名；二维码 devicename 和 CAR_BRAND 都用它，身份资产里的 $fallback 只作兜底）"
+                "$bluetooth（取自车机当前蓝牙名；二维码 devicename、CAR_BRAND、101 设备信息、102 服务声明都用它，身份资产里的 $fallback 只作兜底）"
             fallback.startsWith("（") -> "$fallback，蓝牙名也读不到：手机端会自己编一个名字"
             else ->
                 "$fallback（车机蓝牙名读不到，退回身份资产；给「附近的设备」权限后才用车机自己的名字）"
