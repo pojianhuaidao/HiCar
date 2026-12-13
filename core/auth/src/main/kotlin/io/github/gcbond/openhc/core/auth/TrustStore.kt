@@ -213,7 +213,6 @@ interface TrustStore {
         serviceId: ServiceId,
         selfAuthId: String,
         authIdPrefix: String? = null,
-        seedSource: () -> ByteArray,
         /**
          * 0.3.41：强制换一条新身份（新密钥种子、新 authId），不理会库里的旧身份。
          *
@@ -223,6 +222,7 @@ interface TrustStore {
          * authId 与公钥写进手机，免码回连才有恢复路径；否则这台手机永远停在「TRUSTED_RECONNECT → 17」。
          */
         discardExisting: Boolean = false,
+        seedSource: () -> ByteArray,
     ): EnsuredLocalIdentity {
         if (discardExisting) {
             val seed = seedSource()
