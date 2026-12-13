@@ -15,6 +15,7 @@ import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.BuildConfig
 import io.github.gcbond.openhc.IdentityLoader
 import io.github.gcbond.openhc.audio.MicPermission
+import io.github.gcbond.openhc.connection.CarName
 import io.github.gcbond.openhc.connection.DeviceInfo
 import io.github.gcbond.openhc.core.auth.AuthDiagnostics
 import io.github.gcbond.openhc.core.auth.LocalAuthId
@@ -171,6 +172,8 @@ internal object DiagnosticsExport {
             "车机蓝牙名称" to adapterNameFact(app),
             // 0.3.28：手机端记这台车用的名字（HiCar 服务声明与服务状态里的 deviceName），与上面蓝牙名是两回事。
             "手机端显示的车机名" to deviceNameFact(app),
+            // 0.3.40：车机名三路候选（出厂名属性 / 身份资产 / 适配器名），名字对不上时看这行定位是哪一路在给名。
+            "车机名候选" to carNameCandidatesFact(app),
             "BLUETOOTH_CONNECT 权限" to permissionFact(app, Manifest.permission.BLUETOOTH_CONNECT),
             "BLUETOOTH_ADVERTISE 权限" to permissionFact(app, Manifest.permission.BLUETOOTH_ADVERTISE),
             "固件" to Build.DISPLAY,
@@ -240,33 +243,38 @@ internal object DiagnosticsExport {
      * 方便对照手机端到底显示哪一个。
      */
     /**
-     * 手机端记这台车用的名字：0.3.37 起收敛到一处——车机当前蓝牙名优先，读不到才退回身份资产里的 deviceName。
-     * 0.3.38 把漏掉的两处补齐：会话里 101 设备信息的 `deviceName`/`btName`、102 服务声明的 `deviceName`
-     * （手机「直接收到」看到的就是这两处），与二维码 `devicename`、握手应答 `CAR_BRAND` 同一个值。
-     * 车主说「扫码名跟现在不一样」时，对着这行就能判断是蓝牙名那一层还是身份资产那一层在给名。
+     * 手机端记这台车用的名字：0.3.40 起只由 `CarName` 一处决定——固件出厂名（系统属性）优先，
+     * 其次身份资产里的 deviceName，最后才是蓝牙适配器名。
+     *
+     * 0.3.38 把「适配器名优先」当统一口径，结果手机端的记录名成了方案商型号串（`uis7870sc_2h10_nosec`），
+     * 而车主在手机上看到的一直是固件出厂名（`HUAWEI HiCar`），两者对不上。这一版改回出厂名优先。
+     * 二维码 `devicename`、握手应答 `CAR_BRAND`、会话里 101 设备信息、102 服务声明仍然是同一个值。
      */
     private fun deviceNameFact(app: Context): String {
-        // 读蓝牙名要「附近的设备」权限，没给就当作读不到（lint 的 MissingPermission 也按这个检查放行）。
-        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-            app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-        val bluetooth =
-            if (granted) {
-                runCatching { BluetoothAdapter.getDefaultAdapter()?.name }.getOrNull()?.takeIf { it.isNotBlank() }
-            } else {
-                null
-            }
-        val fallback = when (val loaded = IdentityLoader.load(app)) {
+        val identity = when (val loaded = IdentityLoader.load(app)) {
             is IdentityLoader.Result.Loaded -> loaded.assets.host.deviceName
             IdentityLoader.Result.Missing -> "（缺 hicar-identity.json）"
             is IdentityLoader.Result.Invalid -> "（身份文件不能用）"
         }
+        val identityValue = identity.takeUnless { it.startsWith("（") }
+        val chosen = CarName.forPhone(app, runCatching { BluetoothAdapter.getDefaultAdapter() }.getOrNull(), identityValue)
         return when {
-            bluetooth != null ->
-                "$bluetooth（取自车机当前蓝牙名；二维码 devicename、CAR_BRAND、101 设备信息、102 服务声明都用它，身份资产里的 $fallback 只作兜底）"
-            fallback.startsWith("（") -> "$fallback，蓝牙名也读不到：手机端会自己编一个名字"
-            else ->
-                "$fallback（车机蓝牙名读不到，退回身份资产；给「附近的设备」权限后才用车机自己的名字）"
+            chosen != null ->
+                "$chosen（二维码 devicename、CAR_BRAND、101 设备信息、102 服务声明都用它；取法：固件出厂名 > 身份资产 > 蓝牙适配器名）"
+            identityValue != null -> "$identityValue（出厂名和蓝牙名都读不到，退回身份资产）"
+            else -> "$identity，出厂名和蓝牙名也读不到：手机端会自己编一个名字"
         }
+    }
+
+    /** 车机名的三路候选：哪个属性给了出厂名、身份资产叫什么、适配器名是什么。车主对着手机核名时看这行。 */
+    private fun carNameCandidatesFact(app: Context): String {
+        val identity = when (val loaded = IdentityLoader.load(app)) {
+            is IdentityLoader.Result.Loaded -> loaded.assets.host.deviceName
+            IdentityLoader.Result.Missing -> null
+            is IdentityLoader.Result.Invalid -> null
+        }
+        val adapter = runCatching { BluetoothAdapter.getDefaultAdapter() }.getOrNull()
+        return CarName.candidates(app, adapter, identity).joinToString("；") { "${it.first}=${it.second}" }
     }
 
     /** 安卓 12 起蓝牙扫描/广播要单独授权；`BLUETOOTH_SCAN` 在 12 以下同样用不到，这里按版本直接写「不需要」。 */

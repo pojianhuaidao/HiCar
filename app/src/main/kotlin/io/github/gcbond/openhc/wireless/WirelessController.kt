@@ -20,6 +20,7 @@ import io.github.gcbond.openhc.audio.MicPermission
 import io.github.gcbond.openhc.connection.BluetoothAddressPolicy
 import io.github.gcbond.openhc.connection.BluetoothSource
 import io.github.gcbond.openhc.connection.CarHome
+import io.github.gcbond.openhc.connection.CarName
 import io.github.gcbond.openhc.connection.DeviceInfo
 import io.github.gcbond.openhc.connection.DisplayPlan
 import io.github.gcbond.openhc.connection.VideoClarity
@@ -905,11 +906,13 @@ class WirelessController(
 
         // 车机现在叫什么，只认这一个值：二维码的 devicename 和连上后手机列表里的名字（认证应答 CAR_BRAND）都用它，
         // 两处不再各取各的，否则车主会看到扫码一个名、连上又一个名。
-        val shownName = adapterName(app, adapter)
-        // 0.3.38：名字只有一个来源，四个出口都跟着它——二维码 devicename、握手应答 CAR_BRAND、
-        // 会话里 101 设备信息（deviceName/btName）、102 服务声明。0.3.37 漏了后两个，手机「直接收到」看到的
-        // 还是身份资产里的旧名，于是扫码一个名、连上另一个名。
-        Log.i(TAG, "手机端显示的车机名：${shownName ?: "（蓝牙名为空，退回身份资产里的名字）"}（二维码/CAR_BRAND/101/102 同源）")
+        // 0.3.40：取法改了。车机上有两套蓝牙名字——适配器名常常是方案商型号串（`uis7870sc_2h10_nosec`），
+        // 而手机扫描列表里看到的是固件出厂名（`HUAWEI HiCar`）。0.3.38 用适配器名当统一口径，手机端的记录名
+        // 就成了型号串，跟车主在手机上看到的对不上。现在按「出厂名 > 身份资产 > 适配器名」取，见 [CarName]。
+        val shownName = CarName.forPhone(app, adapter, identity.host.deviceName)
+        // 名字只有一个来源，四个出口都跟着它——二维码 devicename、握手应答 CAR_BRAND、
+        // 会话里 101 设备信息（deviceName/btName）、102 服务声明。
+        Log.i(TAG, "手机端显示的车机名：${shownName ?: "（读不到，退回身份资产里的名字）"}（二维码/CAR_BRAND/101/102 同源）")
 
         val beacon = if (kind == Kind.RECONNECT) null else beaconPlan(kind, adapter)
         if (kind == Kind.AUTO && beacon == null) {
@@ -2023,12 +2026,8 @@ class WirelessController(
         const val WATCH_SLICE_MS = 60_000L
         const val FOREGROUND_FAILED = "前台服务启动失败"
     }
-    /** 读车机蓝牙适配器的真实名称（二维码 devicename 用）。安卓 12 起要「附近的设备」权限，没有就留空由上层退回身份文件里的名字。 */
-    private fun adapterName(context: Context, adapter: BluetoothAdapter): String? {
-        val granted = ContextCompat.checkSelfPermission(context, WirelessPermissions.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !granted) return null
-        return runCatching { adapter.name }.getOrNull()?.takeIf { it.isNotBlank() }
-    }
+    // 0.3.40：读车机名字的逻辑挪到 [CarName]——车机有两套蓝牙名（适配器名 / 固件出厂名），
+    // 只读适配器名会把方案商型号串当成车机名显示给手机，这里不再保留第二份实现。
 
 }
 
