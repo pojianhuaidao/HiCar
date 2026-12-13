@@ -270,7 +270,19 @@ class FileTrustStore private constructor(
         val old = pairingMeta[hex] ?: return
         val session = old.session ?: return
         if (session.firstVideoFrameAt != null) return
-        pairingMeta[hex] = old.copy(session = session.copy(firstVideoFrameAt = wallClockMillis))
+        // SessionMaterial 不是 data class（避免 AnimalSniffer 报 Integer.hashCode），故显式重建。
+        pairingMeta[hex] = old.copy(
+            session = SessionMaterial(
+                succeededAt = session.succeededAt,
+                mode = session.mode,
+                keyLength = session.keyLength,
+                keyFingerprint = session.keyFingerprint,
+                selfAuthId = session.selfAuthId,
+                selfKeyFingerprint = session.selfKeyFingerprint,
+                peerAuthId = session.peerAuthId,
+                firstVideoFrameAt = wallClockMillis,
+            ),
+        )
         persistPairingMeta()
     }
 
