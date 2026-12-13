@@ -128,6 +128,11 @@ class FileTrustStore private constructor(
         next.commitPairing(identity, peer)
         writeAtomically(file, TrustStoreCodec.encode(next.snapshot()))
         memory = next
+        // 0.3.41：配对成功就把这台手机的「待重配」标记清掉。
+        // 原来这里不清：一旦被手机以 17 拒过一次、标记落盘，之后哪怕重新扫码配对成功、
+        // 记录和真机确认都重新写好了，标记还留着 → init 里 peerTrusted 永远为 false →
+        // 这台手机此后每次上车都被按未配对处理、永远要求扫码，免码回连再也回不来。
+        if (reconnectPending.remove(peer.authId.toHex())) persistPending()
     }
 
     @Synchronized

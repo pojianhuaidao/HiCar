@@ -214,7 +214,29 @@ interface TrustStore {
         selfAuthId: String,
         authIdPrefix: String? = null,
         seedSource: () -> ByteArray,
+        /**
+         * 0.3.41：强制换一条新身份（新密钥种子、新 authId），不理会库里的旧身份。
+         *
+         * 只在「这台手机已经明确以 errorCode=17 拒过本机这份证明」时置真：手机是按 authId 去取它缓存的公钥来验签的，
+         * 它手上那把和本机库里这把对不上时，本机再怎么算都不可能吻合（历史上 0.3.26 之前按设备前缀换过号的车机，
+         * 手机缓存的仍是更早的 authId）。换一条全新身份，手机就把车机当没配过的设备走完整配对，配对成功后新的
+         * authId 与公钥写进手机，免码回连才有恢复路径；否则这台手机永远停在「TRUSTED_RECONNECT → 17」。
+         */
+        discardExisting: Boolean = false,
     ): EnsuredLocalIdentity {
+        if (discardExisting) {
+            val seed = seedSource()
+            val authId = authIdPrefix
+                ?.let { LocalAuthId.derive(it, Ed25519Keys.publicKey(seed)) }
+                ?: selfAuthId
+            val identity = LocalIdentity(
+                serviceId = serviceId,
+                authId = authId.toByteArray(Charsets.US_ASCII),
+                privateKey = seed,
+            )
+            saveLocalIdentity(identity)
+            return EnsuredLocalIdentity(identity, created = true, rekeyed = true)
+        }
         if (authIdPrefix == null) {
             val found = findLocalIdentity(serviceId, selfAuthId.toByteArray(Charsets.US_ASCII))
                 ?: return EnsuredLocalIdentity(LocalIdentity(serviceId, selfAuthId.toByteArray(Charsets.US_ASCII), seedSource()), created = true)

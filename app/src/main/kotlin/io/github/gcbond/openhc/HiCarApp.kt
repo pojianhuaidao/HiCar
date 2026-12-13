@@ -7,6 +7,7 @@ import io.github.gcbond.openhc.core.auth.AuthDiagnostics
 import io.github.gcbond.openhc.diagnostics.LogRecorder
 import io.github.gcbond.openhc.location.CarLocationFeed
 import io.github.gcbond.openhc.platform.log.Log
+import io.github.gcbond.openhc.platform.wifi.ShellHotspotHolder
 import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.CarHotspotAutoReader
 import io.github.gcbond.openhc.settings.WirelessPreferences
@@ -81,9 +82,13 @@ class HiCarApp : Application() {
         // 上次自动打开的车机热点没来得及关：现在关掉。
         carHotspotAuto.recover("应用启动")
         val wirelessPrefs = WirelessPreferences(this)
-        // 不再装配「热点名称、密码、BSSID 的本机 ADB（shell 身份）来源」：无线已强制走 WiFi 直连组，车机自带热点这条
-        // 备选路已删，连接不需要读车机热点配置；原先这里的 prefetch 会在启动时向车机申请调试授权（未授权时车机弹
-        // 「允许调试吗」），现在整段去掉，本应用不再主动申请车机 ADB 授权。
+        // 0.3.41：装回「热点名称、密码、BSSID 的本机 ADB（shell 身份）来源」。
+        // 0.3.10「移除车机 ADB 授权申请」时把这里整段删掉了，软热点读取的第一行就成了
+        // `SoftApConfigReader.adbShell` 里的 `ShellHotspotHolder.source ?: return null`——永远短路返回 null，
+        // 车主在设置页点「读取热点」时那条申请授权、弹「允许调试吗」的路一次都跑不到（0.3.37 只加了文案没装实现）。
+        // 这里只装配来源，**不预取**：开机和后台不会向车机要授权、不会弹框；只有车主亲手触发的路径
+        // （进无线设置页、点读取、点开始连接、导出诊断）才会经 readAskingApproval() 让车机弹一次「允许调试吗」。
+        ShellHotspotHolder.source = ShellHotspotProbe(this)
         if (wirelessPrefs.carHotspot &&
             (wirelessPrefs.carHotspotName.isEmpty() || wirelessPrefs.carHotspotPassword.isEmpty())
         ) {

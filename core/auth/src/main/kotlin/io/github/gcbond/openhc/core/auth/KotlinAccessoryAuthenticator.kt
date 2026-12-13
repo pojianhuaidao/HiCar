@@ -127,15 +127,24 @@ class KotlinAccessoryAuthenticator(
         // 0.3.26：身份一律走统一入口——先按「前缀 + 公钥指纹」确认库里已落盘的身份，必要时**先落盘**再回来用。
         // 0.3.25 的写法（按 config.selfAuthId 直接查、查不到就随机生成一把留在内存里）会造出
         // 「authId 没变、公钥换了」的错位，手机按 authId 取旧公钥验签必然失败（Peer(17)）。
+        // 0.3.41：先读「待重配」再定身份。这台手机上次明确以 errorCode=17 拒过本机这份证明，就等于说它手上
+        // 缓存的不是本机库里这把公钥——再拿同一把钥匙重算一遍，结果仍然是 17，用户会一直卡在「连不上」。
+        // 此时直接换一条全新身份（新种子、新 authId），让手机把车机当没配过的设备走完整配对；配对成功后
+        // commitPairing 会把新记录写回并把待重配标记清掉，免码回连从下一次起恢复。
+        peerReconnectPending = trustStore.isReconnectPending(serviceId, peerId)
         val ensured = trustStore.ensureLocalIdentity(
             serviceId = serviceId,
             selfAuthId = config.selfAuthId,
             authIdPrefix = config.authIdPrefix,
             seedSource = { random.draw(Ed25519Keys.KEY_LENGTH) },
+            discardExisting = peerReconnectPending,
         )
         identity = ensured.identity
         identityNew = ensured.created || ensured.rekeyed
-        peerReconnectPending = trustStore.isReconnectPending(serviceId, peerId)
+        if (ensured.rekeyed) {
+            // 换号只换一次：标记立刻清掉，本次会话仍按「未配对」走完整配对，下一次上车不会再换。
+            runCatching { trustStore.clearReconnectPending(serviceId, peerId) }
+        }
         // 0.3.23：能免码回连的配对记录必须“真机确认过”（verifiedAt 非空）。
         // 只写过库、没被真机确认的记录不再算可用，直接落 PIN / 二维码+配对码那条路。
         val peerVerifiedAt = runCatching { trustStore.pairingVerifiedAt(serviceId, peerId) }.getOrNull()
