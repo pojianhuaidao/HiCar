@@ -65,6 +65,8 @@ class KotlinAccessoryAuthenticator(
     private val serviceId = ServiceId.of(config.service)
     /** 对端（手机）认证身份。 */
     private val peerId = config.peerAuthId.toByteArray(Charsets.US_ASCII)
+    /** 0.3.43：手机 authId 原文（诊断行与成功会话材料里要跟上次比对，[peerId] 是同一串字节的 ASCII 形态）。 */
+    private val peerAuthId: String = config.peerAuthId
     private val pin: ByteArray? = config.pin
     /** 0.3.31：STS 证明签名口径，见 [AccessoryAuthConfig.stsRawProof]。 */
     private val stsRawProof: Boolean = config.stsRawProof
@@ -317,7 +319,7 @@ class KotlinAccessoryAuthenticator(
         AuthDiagnostics.emit(
             "本次与上次成功会话比对：本机authId一致=${last.selfAuthId == nowAuthId} " +
                 "本机公钥一致=${last.selfKeyFingerprint == nowFp} " +
-                "手机authId一致=${last.peerAuthId == config.peerAuthId}",
+                "手机authId一致=${last.peerAuthId == peerAuthId}",
         )
     }
 
@@ -345,7 +347,7 @@ class KotlinAccessoryAuthenticator(
                 keyFingerprint = SessionMaterial.fingerprint(raw),
                 selfAuthId = String(identity.authId, Charsets.US_ASCII),
                 selfKeyFingerprint = LocalAuthId.fingerprint(identity.publicKey),
-                peerAuthId = config.peerAuthId,
+                peerAuthId = this.peerAuthId,
             )
         }.getOrNull() ?: return
         runCatching { trustStore.recordSessionMaterial(serviceId, peerId, material) }
