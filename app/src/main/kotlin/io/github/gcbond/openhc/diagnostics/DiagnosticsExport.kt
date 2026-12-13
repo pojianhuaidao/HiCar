@@ -16,6 +16,7 @@ import io.github.gcbond.openhc.BuildConfig
 import io.github.gcbond.openhc.IdentityLoader
 import io.github.gcbond.openhc.audio.MicPermission
 import io.github.gcbond.openhc.connection.DeviceInfo
+import io.github.gcbond.openhc.core.auth.AuthDiagnostics
 import io.github.gcbond.openhc.core.auth.LocalAuthId
 import io.github.gcbond.openhc.core.auth.ServiceId
 import io.github.gcbond.openhc.core.common.identity.DeviceId
@@ -115,6 +116,22 @@ internal object DiagnosticsExport {
         writer.write("\n")
         writer.write(DiagnosticsReport.section("网络现场快照（车机本机 ADB，shell 身份；只读，不启停热点、不改设置）"))
         for (line in snapshot.lines) {
+            writer.write(DiagnosticsReport.redact(line))
+            writer.write("\n")
+        }
+        // 0.3.39：认证层那份内存副本单独成段。写进文件的那份受「两份 × 2MB」轮转限制，免码回连 17
+        // 的现场只有几行，一旦被后续日志挤掉就白跑一次实车；这里直接从内存取，导出必带。
+        val authLines = AuthDiagnostics.recentLines()
+        writer.write(
+            DiagnosticsReport.section(
+                if (authLines.isEmpty()) {
+                    "认证诊断（本次运行还没有认证记录）"
+                } else {
+                    "认证诊断（最近 ${authLines.size} 行，按发生顺序；含 0x8080 错误通知原文与 STS 全量参数）"
+                },
+            ),
+        )
+        for (line in authLines) {
             writer.write(DiagnosticsReport.redact(line))
             writer.write("\n")
         }

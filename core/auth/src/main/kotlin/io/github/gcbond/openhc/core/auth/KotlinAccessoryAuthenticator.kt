@@ -180,8 +180,13 @@ class KotlinAccessoryAuthenticator(
             // sts 还是空说明手机在更早的握手上就否了，得看 PAKE 段。sessionKey 有值说明本机已算出会话密钥。
             AuthDiagnostics.emit(
                 "0x8080 时本机进度：pake=${pake != null} sts=${sts != null} " +
+                    "已发STS-START应答=${sts?.startResponseSent == true} " +
                     "sessionKey=${sessionKey?.size ?: -1}B peerTrusted=$peerTrusted 待重配=${pendingPairing != null}",
             )
+            // 0.3.39：17 的成因只有两种——手机按 authId 取到的公钥和本机这次签名用的不是同一把，
+            // 或本机这份证明本身算错。前者要看「本机手里到底有几条身份、本次用的是哪一条」，
+            // 后者靠 STS 全量参数离线复算。这里把身份清单摆到 17 的同一处现场，不用再去导出里翻。
+            emitSelfIdentityList()
             val errorCode = (root["payload"] as? JsonObject)?.get("errorCode").numberAsInt() ?: HcError.INPUT_ERROR.code
             finish()
             // 0.3.22：这里先把本机记录的状态取出来，随失败原因一起带给上层。顺序不能反——标完之后再读，
@@ -237,6 +242,32 @@ class KotlinAccessoryAuthenticator(
         return receive(root)
     }
 
+    /**
+     * 0.3.39：本机在这个 serviceId 下的全部身份（authId + 公钥指纹），并标出本次签名用的是哪一条。
+     *
+     * 手机回 17 是「按 authId 取它存的公钥来验本机这份签名」没过。本机若在手上有好几条身份、
+     * 或本次用的那条跟配对当时落库的不是同一条，现象一模一样，所以现场必须能一眼看出用了几条、用的哪条。
+     * 只读；读不到只记一行，不影响失败判定。
+     */
+    private fun emitSelfIdentityList() {
+        val current = runCatching { String(selfId, Charsets.US_ASCII) }.getOrNull()
+        val list = runCatching { trustStore.localIdentities(serviceId) }.getOrElse { error ->
+            AuthDiagnostics.emit("本机身份清单：读不到（${error.javaClass.simpleName}）")
+            return
+        }
+        AuthDiagnostics.emit(
+            "本机身份清单（共 ${list.size} 条，本次 authId=$current）：" +
+                if (list.isEmpty()) {
+                    "空"
+                } else {
+                    list.joinToString("；") { identity ->
+                        val authId = String(identity.authId, Charsets.US_ASCII)
+                        "authId=$authId 指纹=${LocalAuthId.fingerprint(identity.publicKey)}" +
+                            if (authId == current) "[本次使用]" else ""
+                    }
+                },
+        )
+    }
     private fun receive(root: JsonObject): List<AccessoryAction> {
         val actions = ArrayList<AccessoryAction>(2)
         var receivedCode = 0

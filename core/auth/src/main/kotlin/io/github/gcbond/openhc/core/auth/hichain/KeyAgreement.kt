@@ -274,6 +274,16 @@ internal class StsServer(
     private var sessionKey = ByteArray(0)
     var serviceKey = ByteArray(0)
         private set
+
+    /**
+     * 0.3.39：本机是否已经把这轮的 STS-START 应答发出去过。
+     *
+     * 和「sts 对象建没建」不是一回事：17 发生在手机收到本机应答之后、还是本机作答之前，对应两种
+     * 完全不同的成因（前者是手机验本机证明没过，后者是它按 authId 取不到本机公钥），此前没有这一条，
+     * 两种情形在诊断里长得一样。
+     */
+    var startResponseSent: Boolean = false
+        private set
     private var cachedStartResponse: String? = null
     private var cachedEndResponse: String? = null
 
@@ -317,6 +327,7 @@ internal class StsServer(
         val text = HiChainBuild.authStartResponse(authData, myChallenge, selfEphemeralPublic, salt, selfId, PEER_USER_TYPE_ACCESSORY)
         base.setState(ProtocolState.START_RESPONSE)
         cachedStartResponse = text
+        startResponseSent = true
         // 全量诊断：把本机这一步用到的全部输入与产出落日志，供离线复算（见 AuthDiagnostics）。
         AuthDiagnostics.emit(
             "STS-START 签名口径=${if (rawProof) "raw" else "sha256"} " +

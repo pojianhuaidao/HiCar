@@ -25,6 +25,7 @@ object AuthDiagnostics {
     val enabled: Boolean get() = sink != null
 
     internal fun emit(message: String) {
+        remember(message)
         val target = sink ?: return
         try {
             target(message)
@@ -32,6 +33,29 @@ object AuthDiagnostics {
             // 诊断输出绝不能影响认证本身。
         }
     }
+
+    /**
+     * 0.3.39：最近 [MAX_LINES] 行认证诊断的内存副本。
+     *
+     * 为什么留这份：写进文件的那一份受日志文件轮转（两份 × 2MB）和「导出时把整份日志内嵌」影响，
+     * 免码回连 17 的那几行一旦被后续日志挤出文件，就只能再上一次实车。留一份内存副本，导出诊断时
+     * 单独成段、一定带得出来，17 的现场证据不会再被冲掉。
+     */
+    private val recent = ArrayDeque<String>()
+
+    private fun remember(message: String) {
+        val line = if (message.length > MAX_LINE_CHARS) message.take(MAX_LINE_CHARS) + "…（截断，原长 ${message.length}）" else message
+        synchronized(recent) {
+            recent.addLast(line)
+            while (recent.size > MAX_LINES) recent.removeFirst()
+        }
+    }
+
+    /** 诊断导出用：按发生顺序返回内存里留着的认证诊断行（最多 [MAX_LINES] 行）。 */
+    fun recentLines(): List<String> = synchronized(recent) { recent.toList() }
+
+    private const val MAX_LINES = 300
+    private const val MAX_LINE_CHARS = 8_000
 }
 
 /** 诊断用的全量十六进制（大写，无分隔）。 */
