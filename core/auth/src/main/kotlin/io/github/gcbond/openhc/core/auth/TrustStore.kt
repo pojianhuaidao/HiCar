@@ -172,6 +172,48 @@ class EnsuredLocalIdentity(val identity: LocalIdentity, val created: Boolean, va
 }
 
 /**
+ * 0.3.43：一次**认证成功**会话留下的材料，用于让「下次回连」有本地依据，而不是每次都从零重建。
+ *
+ * 为什么要有它：原版 HiCar 认证成功后会把 `AUTH_ID` / `SESSION_KEY` / `SESSION_KEY_IV` /
+ * `BUNDLE_RSA_BYTES` 一起持久化，下次免码回连是「拿上次成功过的那套材料去续」，失败时还能对上一次比对；
+ * 本机以前认证成功只把会话密钥交给上层用完就丢，17 一来手里没有任何「上次成功长什么样」的记录，
+ * 只能靠现场抓日志猜。
+ *
+ * 这里只落**指纹和参数**，不落密钥本体：留密钥明文对排查没额外帮助（要比对的是长度和是否一致），
+ * 却是把会话密钥长期摊在应用私有目录里。
+ *
+ * @param succeededAt STS/PAKE 结束、本机算出会话密钥的墙钟毫秒。
+ * @param mode 本次走的是 `STS`、`PAKE` 还是 `STS+PAKE`（免码回连正常是 STS；PIN 配对会先用 PAKE）。
+ * @param keyLength 会话密钥字节数（手机在开始请求里声明的长度，见 `StsServer.requestedKeyLength`）。
+ * @param keyFingerprint 会话密钥的 SHA-256 前 8 字节十六进制；只用于「是不是同一把」的比对。
+ * @param selfAuthId 本次报文里用的本机 authId（前缀 + 公钥指纹）。
+ * @param selfKeyFingerprint 本次本机公钥指纹；与 [selfAuthId] 对不上就说明身份库有错位。
+ * @param peerAuthId 本次对端（手机）authId。
+ * @param firstVideoFrameAt 首帧视频建立的时刻；null 表示只认证成功、没投上屏（下次不该按已确认处理）。
+ */
+data class SessionMaterial(
+    val succeededAt: Long,
+    val mode: String,
+    val keyLength: Int,
+    val keyFingerprint: String,
+    val selfAuthId: String,
+    val selfKeyFingerprint: String,
+    val peerAuthId: String,
+    val firstVideoFrameAt: Long? = null,
+) {
+    /** 一行诊断文本：17 现场打印它与本次参数并排比对。 */
+    fun describe(): String =
+        "上次成功会话：模式=$mode 密钥=${keyLength}B 密钥指纹=$keyFingerprint " +
+            "本机 authId=$selfAuthId 本机公钥指纹=$selfKeyFingerprint 手机=$peerAuthId " +
+            "成功时间=$succeededAt 首帧视频=" + (firstVideoFrameAt ?: "未建立")
+
+    companion object {
+        /** 只留指引用：SHA-256 前 8 字节的十六进制（16 个字符），不保留密钥本体。 */
+        fun fingerprint(bytes: ByteArray): String = Sha256.digest(bytes).copyOf(8).toHex()
+    }
+}
+
+/**
  * 长期身份与信任关系的存储接口。core 只定义接口和一个内存实现；落盘（以及加密保护私钥）由平台层实现。
  *
  * 认证只在首次配对成功时写一次（[commitPairing]），失败的会话不改动存储。
@@ -214,12 +256,14 @@ interface TrustStore {
         selfAuthId: String,
         authIdPrefix: String? = null,
         /**
-         * 0.3.41：强制换一条新身份（新密钥种子、新 authId），不理会库里的旧身份。
+         * 0.3.41 遗留的「强制换一条新身份」开关；**0.3.43 起调用方一律传 false**。
          *
-         * 只在「这台手机已经明确以 errorCode=17 拒过本机这份证明」时置真：手机是按 authId 去取它缓存的公钥来验签的，
-         * 它手上那把和本机库里这把对不上时，本机再怎么算都不可能吻合（历史上 0.3.26 之前按设备前缀换过号的车机，
-         * 手机缓存的仍是更早的 authId）。换一条全新身份，手机就把车机当没配过的设备走完整配对，配对成功后新的
-         * authId 与公钥写进手机，免码回连才有恢复路径；否则这台手机永远停在「TRUSTED_RECONNECT → 17」。
+         * 原意是：手机以 errorCode=17 拒过本机证明时，认为手机缓存的公钥更早，于是换一条全新身份让手机重配。
+         * 真机日志证明这个方向是反的——手机永远按它缓存的 authId/公钥验本机，本机一换号，它手上那把立刻作废，
+         * 17 只会更稳定复现；而且每换一次库里就多一条身份，手机端仍对着更早那把。原版 HiCar 2.1 的身份来自
+         * `RootKeyGenerator` 分片密钥文件，读出来就一直用，认证失败既不换号也不重建。
+         *
+         * 参数保留只为不动公开签名，新代码不要再打开它；恢复路径是「手机端删掉车机记录后重新配对」。
          */
         discardExisting: Boolean = false,
         seedSource: () -> ByteArray,
@@ -376,6 +420,21 @@ interface TrustStore {
      * 0x8080 拒绝点与诊断导出用它说明“本机到底存了几条记录”。默认 0。
      */
     fun peerRecordCount(): Int = 0
+
+    /**
+     * 0.3.43：认证成功后把这次成功会话的材料存下来（只存 [SessionMaterial] 里的指纹与参数，不存密钥本体）。
+     *
+     * 默认空实现：留神，别把「存不下来」当失败。这只是诊断与恢复用的旁路记录，缺了不该让配对失败。
+     */
+    fun recordSessionMaterial(serviceId: ServiceId, authId: ByteArray, material: SessionMaterial) {}
+
+    /** 0.3.43：读上一次成功会话的材料；没有记录返回 null。 */
+    fun findSessionMaterial(serviceId: ServiceId, authId: ByteArray): SessionMaterial? = null
+
+    /**
+     * 0.3.43：首帧视频建立——上次成功会话真的投上屏了，补一次时间。没有成功记录时什么都不做。
+     */
+    fun noteSessionFirstFrame(serviceId: ServiceId, authId: ByteArray, wallClockMillis: Long) {}
 }
 
 /** 存储内容的快照，用于持久化（见 [TrustStoreCodec]）。 */

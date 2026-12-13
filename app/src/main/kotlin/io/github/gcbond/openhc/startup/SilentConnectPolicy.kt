@@ -124,6 +124,8 @@ object SilentConnectPolicy {
             s.wirelessHold == AutoHold.READY -> SilentCheck.STANDBY
             s.wirelessHold == AutoHold.BLUETOOTH_OFF -> if (deadlineReached) SilentCheck.STANDBY else SilentCheck.PENDING
             s.wirelessHold == AutoHold.HOTSPOT_UNSUPPORTED -> SilentCheck.WIRED_INSTEAD
+            // 0.3.43：手机拒过免码回连、还在冷却期：开机不把界面推上来（上来也只能看同一行说明）。
+            s.wirelessHold == AutoHold.PAIRING_REJECTED -> SilentCheck.STANDBY
             else -> SilentCheck.OPEN_UI
         }
         else -> SilentCheck.OPEN_UI

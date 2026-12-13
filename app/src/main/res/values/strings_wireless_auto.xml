@@ -17,6 +17,7 @@
     <!-- 自动回连没在等的原因（无线页空闲时显示） -->
     <string name="wireless_auto_hold_wired_only">「只用数据线连接」开着：不自动连接手机。</string>
     <string name="wireless_auto_hold_paused">已停止。手机蓝牙重新连上车机时会再自动连接；现在要连，点「开始连接」扫码。</string>
+    <string name="wireless_auto_hold_pairing_rejected">手机拒绝了上次的自动连接（回连码 17）：这一趟不再自动连。请在这台手机上删掉车机记录，再点「开始连接」重新扫码配对。</string>
     <string name="wireless_auto_hold_user_exited">已退出应用：不再对手机发连接邀请。要用时打开 HiCar 点「开始连接」。</string>
     <string name="wireless_auto_hold_sleeping">车机休眠（熄火或屏幕已关）：已停广播和自动重试，不再叫醒手机。亮屏或重新上电后恢复。</string>
     <string name="wireless_auto_hold_wired">有线连接在进行。</string>

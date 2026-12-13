@@ -26,6 +26,7 @@ import io.github.gcbond.openhc.connection.DisplayPlan
 import io.github.gcbond.openhc.connection.VideoClarity
 import io.github.gcbond.openhc.connection.withClarity
 import io.github.gcbond.openhc.core.auth.AuthFailure
+import io.github.gcbond.openhc.core.auth.isPeerProofRejected
 import io.github.gcbond.openhc.core.auth.isStalePairingRejected
 import io.github.gcbond.openhc.core.common.identity.HostIdentity
 import io.github.gcbond.openhc.core.hisight.AccessUnit
@@ -234,6 +235,14 @@ class WirelessController(
     private var lePairingHoldUntil = 0L
 
     /**
+     * 0.3.43：手机以 `0x8080 / errorCode=17` 拒过免码回连的时刻（elapsedRealtime）。冷却见 [PAIRING_REJECT_COOLDOWN_MS]。
+     *
+     * 只在内存里，不落盘：这是「这一趟别再自己撞了」的意思，重启车机 / 重开应用之后照旧允许自动连接
+     * （用户下次上车本来就该试一次，光凭内存里的时间戳判死会让免码回连永远起不来）。
+     */
+    private var pairingRejectedAt = 0L
+
+    /**
      * 热点提前开好：认证通过才申请时正赶上手机关掉自己的热点、车机 WiFi 刚断，实测安卓 10 车机上系统一直不回话。
      * 什么时候开、什么时候关见 [syncHotspotStandby]。
      */
@@ -339,6 +348,8 @@ class WirelessController(
             clearUserExited("用户点了「开始连接」")
             // 休眠状态同理：用户亲手点了，就当车机在用（屏幕多半已亮，屏幕信号自己会再纠正）。
             clearSleeping("用户点了「开始连接」")
+            // 0.3.43：17 冷却也一样——用户明确要连，就让他连（哪怕这次还是 17，日志会记下）。
+            clearPairingReject("用户点了「开始连接」")
         }
         // 退出时注销过监听：用户又动手了，重新挂上（不然灭屏再没人管）。
         ensureSleepSignals()
@@ -386,6 +397,8 @@ class WirelessController(
     fun requestManualAdd() = post {
         clearUserExited("设置里点了「新增」")
         clearSleeping("设置里点了「新增」")
+        // 0.3.43：新配一台手机正是 17 的正解，冷却不该挡它。
+        clearPairingReject("设置里点了「新增」")
         manualAddRequested = true
         val current = attempt
         if (current == null) {
@@ -1085,6 +1098,8 @@ class WirelessController(
         if (attempt != null) return
         lastWiredActive = wiredActive()
         var hold = ReconnectPolicy.hold(reconnectConditions())
+        // 0.3.43：手机 17 拒过之后这一趟不再自动连，界面要说清「等你自己点开始」。
+        if (hold == AutoHold.READY && pairingRejectCooldownLeft() > 0L) hold = AutoHold.PAIRING_REJECTED
         if (hold == AutoHold.READY && userStopped) hold = AutoHold.PAUSED_BY_USER
         // 退出应用、车机休眠优先于其他说明：这两种情况下后台一律不发邀请，界面要说清为什么不动。
         if (hold == AutoHold.READY && exitedByUser) hold = AutoHold.USER_EXITED
@@ -1151,8 +1166,10 @@ class WirelessController(
         // 调试入口是用户自己点的：撤掉退出/休眠的禁令，否则「回连」按下去没反应。
         clearUserExited("调试入口回连")
         clearSleeping("调试入口回连")
+        // 0.3.43：用户亲手点的回连，17 冷却当场作废（byUser 放行）。
+        clearPairingReject("调试入口回连")
         ensureSleepSignals()
-        beginReconnect(address, why, preemptWired = true)
+        beginReconnect(address, why, preemptWired = true, byUser = true)
     }
 
     /**
@@ -1161,12 +1178,26 @@ class WirelessController(
      * [resumeWiredAfter]：有线是为这次让出来的，这次没拨成、或连接结束后让有线回到等插线。
      * 真的开始拨了才记进拨号规则（[begin] 里 [ReconnectTriggers.commitDial]），没拨成不占名额。
      */
-    private fun beginReconnect(address: String, why: String, preemptWired: Boolean, resumeWiredAfter: Boolean = false) {
+    private fun beginReconnect(
+        address: String,
+        why: String,
+        preemptWired: Boolean,
+        resumeWiredAfter: Boolean = false,
+        byUser: Boolean = false,
+    ) {
         fun giveUp() {
             if (resumeWiredAfter) {
                 Log.i(TAG, "这次没拨成，让有线回到等插线")
                 resumeWiredWaiting()
             }
+        }
+        // 0.3.43：手机 17 拒过之后的冷却期内，后台一律不自动拨这台手机（蓝牙连上、界面回到前台都不拨），
+        // 只有用户自己点出来的动作（byUser：调试回连入口）才放行。要连就点「开始连接」或「新增」。
+        val cooldown = pairingRejectCooldownLeft()
+        if (cooldown > 0L && !byUser) {
+            Log.i(TAG, "17 冷却中（还剩 $cooldown 毫秒），不自动拨手机（$why）：等用户点「开始连接」")
+            setAutoHold(AutoHold.PAIRING_REJECTED)
+            return giveUp()
         }
         if (attempt != null || waitingForUi) {
             Log.i(TAG, "已经有连接在进行或在等界面，不拨手机（$why）")
@@ -1791,6 +1822,18 @@ class WirelessController(
             // 这里直接把补配对入口开起来（LePairingPeripheral 的 0x180F 服务 + 带设备名的广播），
             // 手机在 HiCar 里重新扫码/输码就能配上，不用再等用户翻到设置页手动点「补配对」。
             openAutoLePairing(reason.failure.toString(), stalePairing = true)
+            // 0.3.43：不再自动退避重开。以前这里按 1s、2s、4s、8s、16s 连着重开五轮，每一轮都是「手机再拒
+            // 一次 17」，用户看到的是车机不停自己往上撞、界面上反复闪失败。改为进冷却：后台这一趟不再碰这台
+            // 手机（蓝牙连上、界面回前台都不拨），补配对入口留着，等用户自己点「开始连接」或手机上删记录重配。
+            // 冷却只在内存里，重开车机 / 重开应用后照旧允许自动连一次。
+            // 冷却只对真正的 Peer(17) 生效：NotTrusted（本机压根没这台手机的记录）照旧走退避重开，
+            // 那是「还没配上」，不是「被手机拒了」。
+            if (reason.failure.isPeerProofRejected) {
+                pairingRejectedAt = SystemClock.elapsedRealtime()
+                Log.i(TAG, "进 17 冷却 ${PAIRING_REJECT_COOLDOWN_MS} 毫秒：后台不再自动拨这台手机，等用户手动触发回连")
+            } else {
+                Log.i(TAG, "本机没有这台手机的信任记录（NotTrusted）：照旧退避重开等它重新配对")
+            }
             if (reopenManualAfterFailure(reason.failure.toString())) return
         }
         refreshIdleStatus("上一次连接结束")
@@ -1798,6 +1841,26 @@ class WirelessController(
         if (reason is WirelessEndReason.AuthFailed && reason.failure.isStalePairingRejected) {
             Log.i(TAG, "补配对入口打开后界面提示：${pairingHintFact(staleByReason = true)}")
         }
+    }
+
+    /** 0.3.43：17 冷却还剩多少毫秒，0 表示没在冷却。 */
+    private fun pairingRejectCooldownLeft(now: Long = SystemClock.elapsedRealtime()): Long {
+        val rejectedAt = pairingRejectedAt
+        if (rejectedAt == 0L) return 0L
+        val left = PAIRING_REJECT_COOLDOWN_MS - (now - rejectedAt)
+        return if (left > 0L) left else 0L
+    }
+
+    /**
+     * 0.3.43：用户亲自动手了（点「开始连接」/「新增」/ 调试回连），17 冷却当场作废。
+     *
+     * 冷却只是「别自己往上撞」，不是「不许用户试」：用户点了就该真的拨一次，哪怕这次还是 17——
+     * 那也正是他要的证据，日志里有完整诊断行。
+     */
+    private fun clearPairingReject(why: String) {
+        if (pairingRejectedAt == 0L) return
+        pairingRejectedAt = 0L
+        Log.i(TAG, "解除 17 冷却（$why）：恢复自动连接手机")
     }
 
     /**
@@ -1808,6 +1871,12 @@ class WirelessController(
      */
     private fun reopenManualAfterFailure(why: String): Boolean {
         val now = SystemClock.elapsedRealtime()
+        // 0.3.43：17 冷却期内一次都不重开——重开就是再让手机拒一次，界面只会反复闪失败。
+        val cooldownLeft = pairingRejectCooldownLeft(now)
+        if (cooldownLeft > 0L) {
+            Log.i(TAG, "17 冷却中（还剩 $cooldownLeft 毫秒），不自动重开：$why（等用户点「开始连接」）")
+            return false
+        }
         if (manualReopenedAt != 0L && now - manualReopenedAt > MANUAL_REOPEN_RESET_MS) manualReopenTimes = 0
         if (manualReopenTimes >= MANUAL_REOPEN_LIMIT) {
             Log.i(TAG, "失败后重开已经连续 ${manualReopenTimes} 次（$why）：不再自动重开，等用户点开始或手机端删记录后重配")
@@ -2011,6 +2080,15 @@ class WirelessController(
 
         /** 0.3.23：0x180F 补配对入口的独占时长，期间暂停无线自动重连的退避重开 */
         const val LE_PAIRING_HOLD_MS = 60_000L
+
+        /**
+         * 0.3.43：手机以 `0x8080 / errorCode=17` 拒过免码回连之后的冷却时长。
+         *
+         * 冷却期内后台一律不再自动拨这台手机，只留补配对入口和界面上一行说明；用户点「开始连接」/「新增」/
+         * 调试回连则当场解除冷却（他明确动手了，就该让他试，哪怕这次还是 17）。
+         * 取 10 分钟：手机端「删掉这台车机再重配」通常就是个把分钟的事，短了会在用户操作的中途又自动撞一次 17。
+         */
+        const val PAIRING_REJECT_COOLDOWN_MS = 10 * 60_000L
 
         /** 连接串发给手机后等这么久再抓网络现场：手机要先关联上热点、再拿地址，抓早了什么都没有。 */
         const val SNAPSHOT_DELAY_MS = 6_000L

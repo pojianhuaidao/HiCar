@@ -185,4 +185,6 @@ internal fun wirelessAutoHoldText(hold: AutoHold): String? = when (hold) {
     AutoHold.BLUETOOTH_ADDRESS_MISSING -> null
     AutoHold.FOREGROUND_UNAVAILABLE -> stringResource(R.string.wireless_auto_hold_foreground)
     AutoHold.START_FAILED -> stringResource(R.string.wireless_auto_hold_failed)
+    // 0.3.43：手机拒过免码回连，冷却期内不再自动连——要说清「去手机上删掉这台车机再扫码」这条正解。
+    AutoHold.PAIRING_REJECTED -> stringResource(R.string.wireless_auto_hold_pairing_rejected)
 }

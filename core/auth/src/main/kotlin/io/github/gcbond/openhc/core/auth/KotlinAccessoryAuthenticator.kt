@@ -77,7 +77,10 @@ class KotlinAccessoryAuthenticator(
      * 免码门禁查记录用的键）都必须用这一个值，否则手机按 0x8011 里的 authId 找不到对应公钥，又是一次 Peer(17)。
      */
     private val selfId: ByteArray get() = identity.authId
-    /** 0.3.26：本机身份是否本次会话新生/刚换号（诊断用，见 [AuthFailure.Peer.selfIdentityNew]）。 */
+    /**
+     * 0.3.26：本机身份是否本次会话新生（诊断用，见 [AuthFailure.Peer.selfIdentityNew]）。
+     * 0.3.43 起身份永不因认证失败重建，所以只有「本机从没建过身份」这一次会是 true。
+     */
     private var identityNew: Boolean = false
     /** 手机回 0x8080 拒绝后要能把本机这条记录回滚成未信任，所以是可写的（0.3.22）。 */
     override var peerTrusted: Boolean
@@ -127,29 +130,32 @@ class KotlinAccessoryAuthenticator(
         // 0.3.26：身份一律走统一入口——先按「前缀 + 公钥指纹」确认库里已落盘的身份，必要时**先落盘**再回来用。
         // 0.3.25 的写法（按 config.selfAuthId 直接查、查不到就随机生成一把留在内存里）会造出
         // 「authId 没变、公钥换了」的错位，手机按 authId 取旧公钥验签必然失败（Peer(17)）。
-        // 0.3.41：先读「待重配」再定身份。这台手机上次明确以 errorCode=17 拒过本机这份证明，就等于说它手上
-        // 缓存的不是本机库里这把公钥——再拿同一把钥匙重算一遍，结果仍然是 17，用户会一直卡在「连不上」。
-        // 此时直接换一条全新身份（新种子、新 authId），让手机把车机当没配过的设备走完整配对；配对成功后
-        // commitPairing 会把新记录写回并把待重配标记清掉，免码回连从下一次起恢复。
+        // 0.3.43：撤销 0.3.41 / 0.3.42 的「17 之后换号」。本机身份只建一次，此后**永不重建**。
+        //
+        // 依据是原版（华为 HiCar 2.1，反编译比对）的做法：它的本机身份来自 RootKeyGenerator 落在
+        // external_component2/3 的分片密钥文件，`getOrGenerateKeyFromFile` 读到就一直用，从不因为一次
+        // 认证失败去换；PIN 配对与免码回连在原版走的是同一套证明构造（HiChainAuthControl →
+        // ConnectAuthNative），所以「PIN 能过、回连过不了」在原版逻辑里根本不会出现。
+        //
+        // 换号恰恰是反的：手机永远按它自己缓存的那份 authId/公钥来验本机，本机一换号，它手上那把
+        // 立刻作废，17 只会更稳地复现；而且每换一次都在库里多堆一条身份，0.3.42 的「换过一次就不换」
+        // 于是变成一次性死锁——换完那条就成了永久身份，手机端仍对着更早那把。
+        //
+        // 17 仍然要处理，但只用于两件事，都不碰身份：
+        // 1. 关掉免码门禁（[peerReconnectPending]，下面 verifiedPeer 那边已经不认这条记录），
+        //    下次按未配对走完整配对，用户在手机上删掉旧记录再扫码即可重新配上；
+        // 2. 让上层进失败冷却、等用户手动触发回连（见 WirelessController 的 0.3.43 冷却段）。
         peerReconnectPending = trustStore.isReconnectPending(serviceId, peerId)
-        // 0.3.42：换号只做一次。库里的身份不止一条，说明上一轮 17 之后已经换过一条新的了；
-        // 再换一次只会让手机侧看到的 authId 一直变（它按 authId 取到的永远是上一把公钥），
-        // 变成「每次上车都换号、每次都 17」的另一种死循环。换过一次就不再换，改走完整配对。
-        val knownIdentities = runCatching { trustStore.localIdentities(serviceId) }.getOrDefault(emptyList())
-        val rekeyedBefore = knownIdentities.size > 1
         val ensured = trustStore.ensureLocalIdentity(
             serviceId = serviceId,
             selfAuthId = config.selfAuthId,
             authIdPrefix = config.authIdPrefix,
             seedSource = { random.draw(Ed25519Keys.KEY_LENGTH) },
-            discardExisting = peerReconnectPending && !rekeyedBefore,
+            // 0.3.43：永不丢弃已落盘身份（原版口径）。
+            discardExisting = false,
         )
         identity = ensured.identity
-        identityNew = ensured.created || ensured.rekeyed
-        if (ensured.rekeyed) {
-            // 换号只换一次：标记立刻清掉，本次会话仍按「未配对」走完整配对，下一次上车不会再换。
-            runCatching { trustStore.clearReconnectPending(serviceId, peerId) }
-        }
+        identityNew = ensured.created
         // 0.3.23：能免码回连的配对记录必须“真机确认过”（verifiedAt 非空）。
         // 只写过库、没被真机确认的记录不再算可用，直接落 PIN / 二维码+配对码那条路。
         val peerVerifiedAt = runCatching { trustStore.pairingVerifiedAt(serviceId, peerId) }.getOrNull()
@@ -207,6 +213,10 @@ class KotlinAccessoryAuthenticator(
             // 或本机这份证明本身算错。前者要看「本机手里到底有几条身份、本次用的是哪一条」，
             // 后者靠 STS 全量参数离线复算。这里把身份清单摆到 17 的同一处现场，不用再去导出里翻。
             emitSelfIdentityList()
+            // 0.3.43：把「上一次成功会话长什么样」摆到 17 的同一处现场。以前 17 只有本次视角，
+            // 手上没有上次成功时的密钥长度、本机 authId、公钥指纹可比对，只能靠抓包猜到底是手机不认公钥、
+            // 还是本机这份证明算错。有了这一行，两者的差别当场可见。
+            emitLastSessionMaterial()
             val errorCode = (root["payload"] as? JsonObject)?.get("errorCode").numberAsInt() ?: HcError.INPUT_ERROR.code
             finish()
             // 0.3.22：这里先把本机记录的状态取出来，随失败原因一起带给上层。顺序不能反——标完之后再读，
@@ -288,6 +298,61 @@ class KotlinAccessoryAuthenticator(
                 },
         )
     }
+
+    /**
+     * 0.3.43：把手上的「上一次成功会话」材料打出来，并与本次现场并排比对。
+     *
+     * 只读；读不到只记一行，绝不影响失败判定。旧版本没有这份记录，会明确说「无记录」，
+     * 免得下一次看日志的人误以为材料丢了。
+     */
+    private fun emitLastSessionMaterial() {
+        val last = runCatching { trustStore.findSessionMaterial(serviceId, peerId) }.getOrNull()
+        if (last == null) {
+            AuthDiagnostics.emit("上次成功会话：无记录（0.3.43 起认证成功才落材料，之前成功的趟没有）")
+            return
+        }
+        AuthDiagnostics.emit(last.describe())
+        val nowAuthId = runCatching { String(identity.authId, Charsets.US_ASCII) }.getOrNull()
+        val nowFp = runCatching { LocalAuthId.fingerprint(identity.publicKey) }.getOrNull()
+        AuthDiagnostics.emit(
+            "本次与上次成功会话比对：本机authId一致=${last.selfAuthId == nowAuthId} " +
+                "本机公钥一致=${last.selfKeyFingerprint == nowFp} " +
+                "手机authId一致=${last.peerAuthId == config.peerAuthId}",
+        )
+    }
+
+    /**
+     * 0.3.43：把一次成功会话的材料写进信任库（指纹与参数，不落密钥本体）。
+     *
+     * 顺序敏感：必须在本轮 `finish()` 擦掉 pake / sts 之前调用，否则说不清本次走的是 STS 还是 PAKE。
+     * 写不进去只记一行：这只是旁路材料，不能因为存储失败把已经成功的认证判成失败。
+     */
+    private fun recordSessionMaterial(key: ByteArray?) {
+        val raw = key ?: return
+        val usedPake = pake != null
+        val usedSts = sts != null
+        val mode = when {
+            usedSts && usedPake -> "STS+PAKE"
+            usedSts -> "STS"
+            usedPake -> "PAKE"
+            else -> "UNKNOWN"
+        }
+        val material = runCatching {
+            SessionMaterial(
+                succeededAt = System.currentTimeMillis(),
+                mode = mode,
+                keyLength = raw.size,
+                keyFingerprint = SessionMaterial.fingerprint(raw),
+                selfAuthId = String(identity.authId, Charsets.US_ASCII),
+                selfKeyFingerprint = LocalAuthId.fingerprint(identity.publicKey),
+                peerAuthId = config.peerAuthId,
+            )
+        }.getOrNull() ?: return
+        runCatching { trustStore.recordSessionMaterial(serviceId, peerId, material) }
+            .onFailure { AuthDiagnostics.emit("成功会话材料没写进去：${it.javaClass.simpleName}") }
+            .onSuccess { AuthDiagnostics.emit("成功会话材料已固化：$mode ${raw.size}B 指纹=${material.keyFingerprint}") }
+    }
+
     private fun receive(root: JsonObject): List<AccessoryAction> {
         val actions = ArrayList<AccessoryAction>(2)
         var receivedCode = 0
@@ -584,6 +649,9 @@ class KotlinAccessoryAuthenticator(
         pairingNote = (pairingNote ?: "本次配对已写库") + "；首帧视频已建立，真机确认时间写入" +
             if (marked.isSuccess) "成功（verifiedAt=$now）" else "失败（信任库没落盘，下次仍按未确认处理）"
         runCatching { trustStore.noteConnected(serviceId, peerId) }
+        // 0.3.43：上次成功会话再补一笔「真的投上屏了」。分清「认证成功但没投屏」与「连屏也通了」，
+        // 下一次 17 时就能判断手机是不是根本没过免码门禁，而不是本机材料的问题。
+        runCatching { trustStore.noteSessionFirstFrame(serviceId, peerId, now) }
         return if (marked.isSuccess) now else null
     }
 
@@ -631,6 +699,9 @@ class KotlinAccessoryAuthenticator(
         if (result == HcResult.END_SUCCESS) {
             val key = sessionKey
             sessionKey = null
+            // 0.3.43：STS/PAKE 一成功就把这次会话的材料固化下来（指纹与参数，不落密钥本体）。
+            // 必须先记：finish() 会把 pake / sts 擦掉，之后就没法说清本次走的哪条路。
+            recordSessionMaterial(key)
             finish()
             // 0.3.26：会话密钥长度不再死盯 16。免码回连的 STS 结束密钥长度由手机在开始请求里声明
             // （见 StsServer.requestedKeyLength），手机要 32 字节时本机也导 32 字节；只校验落在协议

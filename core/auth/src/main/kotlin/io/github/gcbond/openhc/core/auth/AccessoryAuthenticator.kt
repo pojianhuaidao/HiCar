@@ -223,10 +223,13 @@ sealed class AuthFailure {
         /** 0.3.26：本机长期身份公钥指纹（SHA-256 前 4 字节，8 位大写十六进制）；正常情况下等于 [selfAuthId] 后 8 位。 */
         val selfKeyFingerprint: String? = null,
         /**
-         * 0.3.26：本次会话首次建立的长期身份是不是**新生成/刚换号**的。
+         * 0.3.26：本次会话首次建立的长期身份是不是**新生成**的。
+         *
+         * 0.3.43 起语义收窄：本机身份只建一次、永不因认证失败重建，所以「刚换号」这一种情况已经不存在，
+         * 这里恒等于「本次会话首次建出身份」（只可能发生在本机从没配过任何手机的那一次）。
          *
          * 是 → 手机上的旧公钥必然对不上，这是一次「必被拒」的会话，只能重新配对；
-         * 否 → 身份早就落盘且没换过，被拒要往报文/手机侧记录查。
+         * 否 → 身份早就落盘且此后没动过，被拒要往报文/手机侧记录查。
          */
         val selfIdentityNew: Boolean? = null,
     ) : AuthFailure() {
@@ -271,3 +274,14 @@ sealed class AuthFailure {
 val AuthFailure.isStalePairingRejected: Boolean
     get() = this == AuthFailure.NotTrusted ||
         (this is AuthFailure.Peer && errorCode == HcError.VERIFY_PROOF_FAILED.code)
+
+/**
+ * 0.3.43：手机明确回了 `Peer(17)`（它按 authId 验不过本机这份证明）。
+ *
+ * 与 [isStalePairingRejected] 的区别：后者还包含 [AuthFailure.NotTrusted]（本机根本没这台手机的记录）。
+ * 两种失败对上层是两件事：
+ * - `NotTrusted`：本机没记录，重开扫码/输码就是正解，照旧退避重试；
+ * - `Peer(17)`：本机有记录、手机那边不认，再自动撞只会被连拒，必须进冷却、等用户手动触发。
+ */
+val AuthFailure.isPeerProofRejected: Boolean
+    get() = this is AuthFailure.Peer && errorCode == HcError.VERIFY_PROOF_FAILED.code

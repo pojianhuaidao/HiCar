@@ -3,6 +3,7 @@ package io.github.gcbond.openhc.trust
 import io.github.gcbond.openhc.core.auth.InMemoryTrustStore
 import io.github.gcbond.openhc.core.auth.LocalIdentity
 import io.github.gcbond.openhc.core.auth.ServiceId
+import io.github.gcbond.openhc.core.auth.SessionMaterial
 import io.github.gcbond.openhc.core.auth.TrustStore
 import io.github.gcbond.openhc.core.auth.TrustStoreCodec
 import io.github.gcbond.openhc.core.auth.TrustStoreSnapshot
@@ -25,11 +26,15 @@ class TrustStoreCorruptException(message: String) : IOException(message)
  *   也包含「确认过但已被显式作废」。
  * @param voidedVerifiedAt 0.3.24：被显式作废的那次确认时刻。待重配时不静默抹掉历史确认，搬到这里留档，
  *   只给诊断打印用，不参与任何门禁判定。
+ * @param session 0.3.43：上一次**认证成功**会话的材料（只含指纹与参数，不含密钥本体）。原版 HiCar 认证成功后
+ *   会把 AUTH_ID / SESSION_KEY 等一起持久化，下次免码回连拿上次成功的材料去续；本机以前成功完就丢，
+ *   17 一来手里没有「上次成功长什么样」比对。这里跟着配对时间戳一起存，纯旁路，不参与任何门禁判定。
  */
 internal data class PairingMeta(
     val writtenAt: Long,
     val verifiedAt: Long?,
     val voidedVerifiedAt: Long? = null,
+    val session: SessionMaterial? = null,
 )
 
 /**
@@ -234,6 +239,41 @@ class FileTrustStore private constructor(
         persistPairingMeta()
     }
 
+    // ---- 成功会话材料的落盘（0.3.43） ----
+
+    /**
+     * 认证成功：把这次成功会话的材料记到该手机名下。
+     *
+     * 与 [markPairingVerified] 的关系：两条腿完全分开。会话材料成功不代表「真机确认过」（认证过了却没投上屏也常见），
+     * 所以这里不动 writtenAt / verifiedAt / voidedVerifiedAt，只覆盖 session 一栏。
+     */
+    @Synchronized
+    override fun recordSessionMaterial(serviceId: ServiceId, authId: ByteArray, material: SessionMaterial) {
+        val hex = authId.toHex()
+        // 库里还没有这台手机的时间戳时，用会话成功时刻占位：只影响诊断里「写库时刻」那一行，不参与门禁。
+        val old = pairingMeta[hex] ?: PairingMeta(material.succeededAt, null)
+        pairingMeta[hex] = old.copy(session = material)
+        persistPairingMeta()
+    }
+
+    @Synchronized
+    override fun findSessionMaterial(serviceId: ServiceId, authId: ByteArray): SessionMaterial? =
+        pairingMeta[authId.toHex()]?.session
+
+    /**
+     * 首帧视频建立：补上次成功会话的投屏时刻。按「认证成功后必然先于首帧」的时序，
+     * 这时的 session 应当是刚写进去的那条；万一是别的手机，也照实只改它自己那条。
+     */
+    @Synchronized
+    override fun noteSessionFirstFrame(serviceId: ServiceId, authId: ByteArray, wallClockMillis: Long) {
+        val hex = authId.toHex()
+        val old = pairingMeta[hex] ?: return
+        val session = old.session ?: return
+        if (session.firstVideoFrameAt != null) return
+        pairingMeta[hex] = old.copy(session = session.copy(firstVideoFrameAt = wallClockMillis))
+        persistPairingMeta()
+    }
+
     // ---- 配对时间戳的落盘 ----
 
     /** 读 [pairingMetaFile]；格式不认识的行直接跳过（诊断信息，坏了也不该让信任库起不来）。 */
@@ -252,12 +292,31 @@ class FileTrustStore private constructor(
                 val verified = parts.getOrNull(2)?.takeIf { it != "-" }?.toLongOrNull()
                 // 0.3.24 起第 4 列是「被作废的确认时刻」；老的 2/3 列文件照旧读得进来（缺列即无作废记录）。
                 val voided = parts.getOrNull(3)?.takeIf { it != "-" }?.toLongOrNull()
-                out[hex] = PairingMeta(written, verified, voided)
+                // 0.3.43 起第 5-12 列是上一次成功会话的材料；老文件缺这些列，session 就是 null（照旧可用）。
+                out[hex] = PairingMeta(written, verified, voided, parseSession(parts))
             }
         } catch (e: IOException) {
             out.clear()
         }
         return out
+    }
+
+    /**
+     * 从一行配对时间戳里解析 0.3.43 追加的成功会话材料（第 5 列起）。
+     *
+     * 布局：`<成功时刻> <模式> <密钥长度> <密钥指纹> <本机 authId> <本机公钥指纹> <手机 authId> <首帧时刻|->`。
+     * 少一列、数字解析不出来都当「没有这条材料」：这是旁路诊断信息，坏了不该让信任库读不起来。
+     */
+    private fun parseSession(parts: List<String>): SessionMaterial? {
+        val at = parts.getOrNull(4)?.takeIf { it != "-" }?.toLongOrNull() ?: return null
+        val mode = parts.getOrNull(5)?.takeIf { it != "-" } ?: return null
+        val keyLength = parts.getOrNull(6)?.takeIf { it != "-" }?.toIntOrNull() ?: return null
+        val keyFp = parts.getOrNull(7)?.takeIf { it != "-" } ?: return null
+        val selfAuthId = parts.getOrNull(8)?.takeIf { it != "-" } ?: return null
+        val selfKeyFp = parts.getOrNull(9)?.takeIf { it != "-" } ?: return null
+        val peerAuthId = parts.getOrNull(10)?.takeIf { it != "-" } ?: return null
+        val firstFrame = parts.getOrNull(11)?.takeIf { it != "-" }?.toLongOrNull()
+        return SessionMaterial(at, mode, keyLength, keyFp, selfAuthId, selfKeyFp, peerAuthId, firstFrame)
     }
 
     /** 原子写 [pairingMetaFile]。写不进去不抛：少两列诊断信息，信任判定照旧。 */
@@ -268,7 +327,11 @@ class FileTrustStore private constructor(
             } else {
                 pairingMeta.entries.joinToString(separator = "\n", postfix = "\n") { entry ->
                     val meta = entry.value
-                    "${entry.key} ${meta.writtenAt} ${meta.verifiedAt ?: "-"} ${meta.voidedVerifiedAt ?: "-"}"
+                    val head = "${entry.key} ${meta.writtenAt} ${meta.verifiedAt ?: "-"} ${meta.voidedVerifiedAt ?: "-"}"
+                    // 0.3.43：成功会话材料追加在后面；没有就整段留空，老版本读到的仍是原来那 4 列。
+                    val s = meta.session ?: return@joinToString head
+                    "$head ${s.succeededAt} ${s.mode} ${s.keyLength} ${s.keyFingerprint} " +
+                        "${s.selfAuthId} ${s.selfKeyFingerprint} ${s.peerAuthId} ${s.firstVideoFrameAt ?: "-"}"
                 }
             }
             writeAtomically(pairingMetaFile, text.toByteArray(Charsets.UTF_8))

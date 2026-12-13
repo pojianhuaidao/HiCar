@@ -60,6 +60,14 @@ enum class AutoHold {
     /** 手机蓝牙连上了，但界面没能自动打开（多半被系统拦了），这次没拨。 */
     UI_NOT_SHOWN,
 
+    /**
+     * 0.3.43：手机以 `0x8080 / errorCode=17` 拒过免码回连，正在冷却期：后台不再自动拨这台手机。
+     *
+     * 只能靠用户动手解除（点「开始连接」/「新增」/ 调试回连），或者在手机上删掉这台车机重新配对。
+     * 冷却时长 [WirelessController.PAIRING_REJECT_COOLDOWN_MS]，只在内存里，重开车机后照旧自动连一次。
+     */
+    PAIRING_REJECTED,
+
     /** 应用在后台，系统不让起前台服务；回到界面时再试。 */
     FOREGROUND_UNAVAILABLE,
 
