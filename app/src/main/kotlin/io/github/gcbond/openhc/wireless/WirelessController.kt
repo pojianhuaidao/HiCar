@@ -991,7 +991,13 @@ class WirelessController(
                 "广播 ${beacon?.let { "开（重新发布 ${it.republishMillis / 1000} 秒，GATT ${if (it.gatt) "开" else "关"}${if (it.declareRandomAddress) "，声明随机地址" else ""}）" } ?: "不发"}" +
                 (dial?.let { "，同时车机拨手机（${MacText.mask(it.address)}）" } ?: ""),
         )
-        Log.i(TAG, "第 ${current.id} 次无线连接的清晰度：${clarity.key}，声明码率 ${VideoClarity.describe(config.display.bitrate)}")
+        // 0.3.44：与有线那行同口径，把码率 / 画布 / 车型编号对齐放出（固件 ModelId=00040900，本版未改号）。
+        Log.i(
+            TAG,
+            "第 ${current.id} 次无线连接的投屏参数：清晰度 ${clarity.key}，声明码率 ${VideoClarity.describe(config.display.bitrate)}，" +
+                "上报画布 ${config.display.width}x${config.display.height}@${config.display.fps} dpi ${config.display.dpi}，" +
+                "车型编号 ${identity.host.modelId}（子型号 ${identity.host.subModelId}）",
+        )
         // 无线方式写进日志：诊断时不用再猜是热点还是直连组（设置值与本次实际走的网络一起记）。
         // 0.3.32 起车机自带热点这条路又回来了，这里必须按本次实际走的分支写，写死「直连组」会把诊断带偏。
         Log.i(

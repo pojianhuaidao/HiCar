@@ -43,7 +43,7 @@ private fun shortLabel(clarity: VideoClarity): Int = when (clarity) {
 private fun clarityLabel(clarity: VideoClarity): String {
     val mbps = (clarity.bitrate ?: 0) / 1_000_000
     return when (clarity) {
-        VideoClarity.STANDARD -> stringResource(R.string.settings_clarity_standard)
+        VideoClarity.STANDARD -> stringResource(R.string.settings_clarity_standard, mbps)
         VideoClarity.HIGH -> stringResource(R.string.settings_clarity_high, mbps)
         VideoClarity.HIGHEST -> stringResource(R.string.settings_clarity_highest, mbps)
     }

@@ -371,7 +371,13 @@ class ConnectionController(context: Context) {
                 "（全屏${if (DisplayArea.activeFullScreen) "开" else "关，让出底部导航栏 ${DisplayArea.navigationBarHeight(app)} 像素"}），控制端口 $port，" +
                 "已配对手机 ${trustStore.peerCount} 台，USB 授权宽限 ${grace}ms",
         )
-        Log.i(TAG, "第 ${current.id} 次连接的清晰度：${clarity.key}，声明码率 ${VideoClarity.describe(config.display.bitrate)}")
+        // 0.3.44：一行里把「报给手机的码率 / 画布 / 车型编号」对齐放出，方便和原厂固件口径逐项比对（固件 ModelId=00040900）。
+        Log.i(
+            TAG,
+            "第 ${current.id} 次连接的投屏参数：清晰度 ${clarity.key}，声明码率 ${VideoClarity.describe(config.display.bitrate)}，" +
+                "上报画布 ${config.display.width}x${config.display.height}@${config.display.fps} dpi ${config.display.dpi}，" +
+                "车型编号 ${identity.host.modelId}（子型号 ${identity.host.subModelId}）",
+        )
         Log.i(TAG, "第 ${current.id} 次连接的声音设置：${audio ?: "关（不声明扬声器）"}")
         Log.i(
             TAG,

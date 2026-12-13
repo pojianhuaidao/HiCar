@@ -17,6 +17,10 @@ import io.github.gcbond.openhc.IdentityLoader
 import io.github.gcbond.openhc.audio.MicPermission
 import io.github.gcbond.openhc.connection.CarName
 import io.github.gcbond.openhc.connection.DeviceInfo
+import io.github.gcbond.openhc.connection.DisplayArea
+import io.github.gcbond.openhc.connection.DisplayPlan
+import io.github.gcbond.openhc.connection.ResolutionChoice
+import io.github.gcbond.openhc.connection.VideoClarity
 import io.github.gcbond.openhc.core.auth.AuthDiagnostics
 import io.github.gcbond.openhc.core.auth.LocalAuthId
 import io.github.gcbond.openhc.core.auth.ServiceId
@@ -29,6 +33,7 @@ import io.github.gcbond.openhc.platform.wifi.LocalHotspotRules
 import io.github.gcbond.openhc.platform.wifi.SoftApConfigReader
 import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.AudioPreferences
+import io.github.gcbond.openhc.settings.ClarityPreferences
 import io.github.gcbond.openhc.settings.WirelessPreferences
 import io.github.gcbond.openhc.trust.FileTrustStore
 import io.github.gcbond.openhc.startup.BootStart
@@ -179,6 +184,8 @@ internal object DiagnosticsExport {
             "固件" to Build.DISPLAY,
             "屏幕" to "${metrics.widthPixels}x${metrics.heightPixels}，${metrics.densityDpi} dpi",
             "界面大小" to "${AppSettings(app).uiScalePercent}%",
+            // 0.3.44：向手机声明的码率与画布，并排给出固件口径（原厂默认 5、上限 10 Mbps）。回连差异要先排除编码参数不同。
+            "投屏参数（码率取证）" to streamFact(app),
             "连接参数" to identityFact(app),
             // 0.3.23：车型标识 / 子型号 / BLE 广播载荷与两条通道的发现标识，用来自证通道一致
             "车型与广播载荷" to identityChannelFact(app),
@@ -378,6 +385,33 @@ internal object DiagnosticsExport {
         }
         return "开关 ${if (prefs.micEnabled) "开" else "关"}，录音权限 ${if (granted) "有" else "没有"}，" +
             "声明 mic1 ${if (declared) "会" else "不会"}，能力 $profile"
+    }
+
+    /**
+     * 0.3.44：向手机声明了什么——清晰度档位、声明码率、上报画布，并在后面并排给出车机固件的口径
+     * （`/system/etc/hicar.properties`：DefaultBitrate=5000000、MaxBitrate=10000000、MinBitrate=500000）。
+     *
+     * 以前诊断里看不到本机声明的码率，「同一台手机连原厂和连本机的编码参数是否一致」这条线只能靠猜。
+     * 车型编号不在这里改，报的是实际用的值（见「车型与广播载荷」那行的十六进制）。
+     */
+    private fun streamFact(app: Context): String {
+        val settings = AppSettings(app)
+        val clarity = ClarityPreferences(app).clarity
+        val canvas = try {
+            val plan = DisplayPlan.resolve(
+                DisplayArea.screenFor(app, settings.fullScreen),
+                ResolutionChoice.Auto,
+                settings.fps,
+                settings.uiScalePercent,
+            )
+            "${plan.width}x${plan.height}@${plan.fps}，dpi ${plan.dpi}，全屏${if (settings.fullScreen) "开" else "关"}"
+        } catch (e: IllegalArgumentException) {
+            "算不出来（${e.message}）"
+        }
+        return "清晰度 ${clarity.key}，声明码率 ${VideoClarity.describe(clarity.bitrate)}；" +
+            "本机允许范围 ${VideoClarity.MIN_BITRATE}～${VideoClarity.MAX_BITRATE} bit/s；" +
+            "上报画布 $canvas；" +
+            "车机固件口径 DefaultBitrate=5000000 / MaxBitrate=10000000 / MinBitrate=500000"
     }
 
     /**

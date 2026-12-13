@@ -3,22 +3,21 @@ package io.github.gcbond.openhc.connection
 import io.github.gcbond.openhc.core.session.DisplaySettings
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** 清晰度 → 声明给手机的目标码率。 */
+/** 清晰度 → 声明给手机的目标码率。0.3.44 起口径对齐车机固件 hicar.properties（默认 5、上限 10 Mbps）。 */
 class VideoClarityTest {
 
     @Test
-    fun standardIsTheDefaultAndDeclaresNoBitrate() {
+    fun standardIsTheDefaultAndDeclaresFiveMbps() {
         assertEquals(VideoClarity.STANDARD, VideoClarity.DEFAULT)
-        assertNull(VideoClarity.STANDARD.bitrate, "标准不声明，手机按自己的默认码率")
+        assertEquals(5_000_000, VideoClarity.STANDARD.bitrate, "标准按固件 DefaultBitrate 声明 5 Mbps")
     }
 
     @Test
-    fun highAndHighestDeclareTwelveAndFifteenMbps() {
-        assertEquals(12_000_000, VideoClarity.HIGH.bitrate)
-        assertEquals(15_000_000, VideoClarity.HIGHEST.bitrate)
+    fun highAndHighestAreCappedAtTheFirmwareMaxBitrate() {
+        assertEquals(10_000_000, VideoClarity.HIGH.bitrate)
+        assertEquals(10_000_000, VideoClarity.HIGHEST.bitrate, "固件 MaxBitrate 就是上限，最高档不再往上开")
         assertEquals(listOf(VideoClarity.STANDARD, VideoClarity.HIGH, VideoClarity.HIGHEST), VideoClarity.entries, "设置页按这个顺序列出")
     }
 
@@ -50,15 +49,15 @@ class VideoClarityTest {
     }
 
     @Test
-    fun standardKeepsWhateverWasAlreadyDeclared() {
+    fun clarityOverridesAnyBitrateAlreadyOnTheCanvas() {
         val withBitrate = DisplaySettings(width = 1280, height = 720, fps = 30, dpi = 160, density = 1.0, gop = 60, bitrate = 8_000_000)
-        assertEquals(8_000_000, withBitrate.withClarity(VideoClarity.STANDARD).bitrate)
-        assertEquals(15_000_000, withBitrate.withClarity(VideoClarity.HIGHEST).bitrate)
+        assertEquals(5_000_000, withBitrate.withClarity(VideoClarity.STANDARD).bitrate, "标准也声明，覆盖画布原有码率")
+        assertEquals(10_000_000, withBitrate.withClarity(VideoClarity.HIGHEST).bitrate)
     }
 
     @Test
-    fun logTextSaysWhetherABitrateIsDeclared() {
-        assertTrue("不声明" in VideoClarity.describe(null))
-        assertEquals("12000000 bit/s", VideoClarity.describe(VideoClarity.HIGH.bitrate))
+    fun logTextSaysWhichBitrateIsDeclared() {
+        assertTrue("不声明" in VideoClarity.describe(null), "describe 仍要能描述没有码率的情况")
+        assertEquals("10000000 bit/s", VideoClarity.describe(VideoClarity.HIGH.bitrate))
     }
 }
