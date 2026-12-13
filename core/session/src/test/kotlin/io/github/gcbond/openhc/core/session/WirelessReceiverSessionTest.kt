@@ -758,9 +758,9 @@ class WirelessReceiverSessionTest {
             identity = Synthetic.IDENTITY,
             bluetoothAddress = Synthetic.BLUETOOTH,
             display = base.display,
-            trustStore = InMemoryTrustStore(),
+            trustStore = base.trustStore,
             bluetoothName = name,
-            timeZone = TimeZone.getTimeZone("UTC"),
+            timeZone = base.timeZone,
             pin = WirelessSynthetic.PIN,
         )
         assertEquals(name, config.authDeviceInfo()["CAR_BRAND"])
