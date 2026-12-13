@@ -17,6 +17,7 @@ import io.github.gcbond.openhc.update.UpdateScheduler
 import io.github.gcbond.openhc.wireless.LePairingNames
 import io.github.gcbond.openhc.wifi.CarHotspotAuto
 import io.github.gcbond.openhc.wifi.ScanPause
+import io.github.gcbond.openhc.wifi.ShellHotspotProbe
 import io.github.gcbond.openhc.wifi.createCarHotspotAuto
 import io.github.gcbond.openhc.wifi.createScanPause
 import io.github.gcbond.openhc.wireless.WirelessController
