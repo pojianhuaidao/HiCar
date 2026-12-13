@@ -21,9 +21,15 @@ import java.util.Locale
 /**
  * 车机 GPS 采集，0.3.31 起默认开启。
  *
- * 为什么只采在车机侧、不往手机发坐标（证据，不是猜）：
+ * 为什么只采在车机侧、不往手机发坐标（0.3.42 按原版 APK 逐项复核过的证据，不是猜）：
  * - 原版 HUAWEI HiCar 2.1 的 com.syu.gps.LocationService 也是 requestLocationUpdates("gps", 1000L, ...)
- *   + addNmeaListener，onNmeaMessage 里只把 $GPGGA 的第 10 个字段解析完就丢掉，只打 NMEA 日志。
+ *   + addNmeaListener，onLocationChanged 是空方法，onNmeaMessage 里只把 $GPGGA 的第 9 个字段（海拔）解析完就丢掉，
+ *   解析失败才打一条 NMEA 日志。**这个类本身没有接线**：AndroidManifest 里没有对应的 <service> 声明，
+ *   全量 smali（8615 个）里没有任何类引用或实例化它。也就是说原版这段定位代码是死代码，不存在「原版把 GPS 喂给手机」的实现。
+ * - DMSDP 层只有常量没有实现：com.huawei.dmsdpsdk.DMSDPConfig 里 DEVICE_SERVICE_TYPE_GPS = 0x10、
+ *   DISCOVER_SERVICE_FILTER_GPS = 0x10，但 com.huawei / com.syu 业务代码零引用；
+ *   APK 内也没有 native so（解包后无 lib 目录）承载 GPS 上行。要发坐标只能自行实现 DMSDP GPS 服务，
+ *   手机侧认的字节格式没有参考实现可对照。
  * - 原版车机发手机的业务数据唯一入口是 HiCarAdapter.sendCarData(dataType, byte[])，字节码里 dataType 被
  *   限定在 500..599（HiCarAdapter.sendCarData 里 const 500 / const 599，越界打 "dataType out of range"），
  *   全 dex 实际用到的 18 个值：500 音量、501 日夜、502 品牌图标、503 导航顶栏、504 通话可用、506 手刹、
@@ -181,7 +187,17 @@ object CarLocationFeed {
         appendLine("卫星：${satelliteText()}")
         appendLine("最近一次定位：${lastFix.ifBlank { "还没有" }}")
         appendLine("最近一条 NMEA：${lastNmea.ifBlank { "还没有" }}")
-        append("发送到手机：不发。HiCar 车机发手机的业务数据类型被限定在 500..599，原版 18 个类型里没有位置类型（503 只是导航顶栏），坐标没有协议出口。")
+        // 0.3.42：按原版 APK 反编译结果如实写，不再只说「类型限定 500..599」。两条证据一起摆出来：
+        // ① 原版里唯一碰定位的类是 com.syu.gps.LocationService（LocationListener + OnNmeaMessageListener，
+        //    只解析 $GPGGA 第 9 字段海拔，onLocationChanged 是空方法），它在 AndroidManifest 里没有 <service> 声明，
+        //    smali 里也没有任何类引用/实例化它——原版里这就是一段没有接线的死代码，它没有任何上行调用。
+        // ② DMSDP 层确实定义过 DEVICE_SERVICE_TYPE_GPS = 0x10，但只有常量定义，com.huawei / com.syu 业务代码零引用，
+        //    也没有 native so 承载这件事。所以「原版怎么把 GPS 喂给手机」在 APK 里找不到可照搬的实现。
+        append(
+            "发送到手机：不发（原版也没有可照搬的实现）。反编译依据：原版唯一的定位类 com.syu.gps.LocationService " +
+                "只解析 NMEA 里程/海拔且方法体为空、未在 Manifest 注册、无任何类引用；DMSDP 只定义了服务类型 0x10 而没有实现。" +
+                "往手机发坐标需要自行实现 DMSDP GPS 服务（serviceType=0x10）并用手机侧认的字节格式，无参考实现可对照。",
+        )
     }
 
     private fun describe(location: Location): String = buildString {

@@ -132,12 +132,17 @@ class KotlinAccessoryAuthenticator(
         // 此时直接换一条全新身份（新种子、新 authId），让手机把车机当没配过的设备走完整配对；配对成功后
         // commitPairing 会把新记录写回并把待重配标记清掉，免码回连从下一次起恢复。
         peerReconnectPending = trustStore.isReconnectPending(serviceId, peerId)
+        // 0.3.42：换号只做一次。库里的身份不止一条，说明上一轮 17 之后已经换过一条新的了；
+        // 再换一次只会让手机侧看到的 authId 一直变（它按 authId 取到的永远是上一把公钥），
+        // 变成「每次上车都换号、每次都 17」的另一种死循环。换过一次就不再换，改走完整配对。
+        val knownIdentities = runCatching { trustStore.localIdentities(serviceId) }.getOrDefault(emptyList())
+        val rekeyedBefore = knownIdentities.size > 1
         val ensured = trustStore.ensureLocalIdentity(
             serviceId = serviceId,
             selfAuthId = config.selfAuthId,
             authIdPrefix = config.authIdPrefix,
             seedSource = { random.draw(Ed25519Keys.KEY_LENGTH) },
-            discardExisting = peerReconnectPending,
+            discardExisting = peerReconnectPending && !rekeyedBefore,
         )
         identity = ensured.identity
         identityNew = ensured.created || ensured.rekeyed
@@ -187,10 +192,16 @@ class KotlinAccessoryAuthenticator(
             AuthDiagnostics.emit("0x8080 解析结果：$root")
             // 手机拒的时候本机走到哪一步，决定了修法：sts 已建说明握手参数已换完，只有 STS-END 验签没过；
             // sts 还是空说明手机在更早的握手上就否了，得看 PAKE 段。sessionKey 有值说明本机已算出会话密钥。
+            // 0.3.42：「库内待重配标记」与「本次待确认配对」是两件不同的事，以前统一打印成「待重配=pendingPairing != null」，
+            // 日志里那行「待重配=false」其实是「本次没有待确认配对」，容易被读成「本机没标过待重配」，把定因带偏。
+            // 这里分开写，并把身份条数、本次是否新生身份摆在同一处，一眼看出还能不能靠换号自救。
             AuthDiagnostics.emit(
                 "0x8080 时本机进度：pake=${pake != null} sts=${sts != null} " +
                     "已发STS-START应答=${sts?.startResponseSent == true} " +
-                    "sessionKey=${sessionKey?.size ?: -1}B peerTrusted=$peerTrusted 待重配=${pendingPairing != null}",
+                    "sessionKey=${sessionKey?.size ?: -1}B peerTrusted=$peerTrusted " +
+                    "库内待重配标记(本次之前)=${runCatching { trustStore.isReconnectPending(serviceId, peerId) }.getOrDefault(false)} " +
+                    "本次待确认配对=${pendingPairing != null} 本次新生身份=$identityNew " +
+                    "库内身份条数=${runCatching { trustStore.localIdentities(serviceId).size }.getOrDefault(-1)}",
             )
             // 0.3.39：17 的成因只有两种——手机按 authId 取到的公钥和本机这次签名用的不是同一把，
             // 或本机这份证明本身算错。前者要看「本机手里到底有几条身份、本次用的是哪一条」，

@@ -85,12 +85,30 @@ internal class ShellHotspotProbe(
             }
         }
         Log.i(TAG, "向车机申请调试授权读热点：车机会弹「允许调试吗」，请点允许（最多等 60 秒）")
+        val startedAt = SystemClock.elapsedRealtime()
         val value = probe(ask = true)
-        synchronized(lock) { askRefusedAt = if (value == null) SystemClock.elapsedRealtime() else 0L }
-        if (value == null) {
-            Log.i(TAG, "申请调试授权后仍然没读到热点：车主没点允许、或超过了等待时间、或车机不认本应用的钥匙")
-        } else {
-            Log.i(TAG, "申请调试授权后读到热点：本次授权已写进车机，往后静默通道也能读")
+        val spent = SystemClock.elapsedRealtime() - startedAt
+        // 0.3.42：只有「真的弹了框、车主没点」才进冷却。毫秒级失败的冷却没有意义——那是 ADB 通道没打通，
+        // 冷却期内不再申请，等于这台车整个上车过程都不可能再读到热点；不冷却，下次该申请还申请。
+        synchronized(lock) {
+            askRefusedAt = if (value == null && spent >= QUICK_FAIL_MS) SystemClock.elapsedRealtime() else 0L
+        }
+        // 0.3.42：以前失败一律报「车主没点允许、或超时、或车机不认钥匙」，把真实原因盖掉了。
+        // 实测现场是 3 毫秒就返回——车机的网络 ADB 通道当场拒绝（端口没开 / 只接受无线调试 / 钥匙被拒），
+        // 根本没有「等人点授权」这段等待，报成「没点允许」等于让车主去点一个不会出现的弹框。
+        // 这里按耗时分流：毫秒级返回就是通道没打通，等满一段时间才是真的没点。
+        when {
+            value != null -> Log.i(TAG, "申请调试授权后读到热点（耗时 ${spent} ms）：本次授权已写进车机，往后静默通道也能读")
+            spent < QUICK_FAIL_MS -> Log.i(
+                TAG,
+                "申请调试授权 ${spent} ms 就返回，没读到热点：车机 ADB 通道当场拒绝，不是等授权超时" +
+                    "（真实原因看上面那行「网络 ADB 没开 / 还没授权这个应用调试 / 只接受无线调试（TLS）/ 握手没通过」，" +
+                    "弹框根本没有出现）。本次用缓存：${cached()?.networkName ?: "无"}",
+            )
+            else -> Log.i(
+                TAG,
+                "申请调试授权等了 ${spent} ms 仍没读到热点：车主没点允许或点了拒绝，或等待期间车机把 ADB 端口关了。本次用缓存：${cached()?.networkName ?: "无"}",
+            )
         }
         return value
     }
@@ -176,5 +194,11 @@ internal class ShellHotspotProbe(
 
         /** 申请授权被拒后多久不再弹「允许调试吗」：连着上车、连着重试时不重复骚扰车主。 */
         const val NO_ASK_COOLDOWN_MS = 10 * 60_000L
+
+        /**
+         * 0.3.42：一次「申请授权」耗时低于这个值，说明 ADB 通道连当拒绝，压根没进到「等人点授权」那一段。
+         * 现场实测是 3 毫秒（20:39:49.xxx 发起 → 3 ms 后报失败），而真正弹框等待是秒级起步。
+         */
+        const val QUICK_FAIL_MS = 1_500L
     }
 }

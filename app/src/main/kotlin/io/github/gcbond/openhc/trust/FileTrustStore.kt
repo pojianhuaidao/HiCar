@@ -128,11 +128,12 @@ class FileTrustStore private constructor(
         next.commitPairing(identity, peer)
         writeAtomically(file, TrustStoreCodec.encode(next.snapshot()))
         memory = next
-        // 0.3.41：配对成功就把这台手机的「待重配」标记清掉。
-        // 原来这里不清：一旦被手机以 17 拒过一次、标记落盘，之后哪怕重新扫码配对成功、
-        // 记录和真机确认都重新写好了，标记还留着 → init 里 peerTrusted 永远为 false →
-        // 这台手机此后每次上车都被按未配对处理、永远要求扫码，免码回连再也回不来。
-        if (reconnectPending.remove(peer.authId.toHex())) persistPending()
+        // 0.3.42：这里**不清**「待重配」标记（回退 0.3.41 的做法）。
+        // 0.3.41 在图里写完就清，实测把「配对成功后又立刻被 17 拒」的死循环坐实了：
+        // 20:43:07 写库 → 20:43:09 真机确认 → 20:43:18 断开 → 20:43:24 免码回连仍 Peer(17)。
+        // 写库只证明「本机记下了这台手机」，不证明「手机记下了本机公钥」；标记一清，下一次上车又按免码回连，
+        // 手机手里没有本机公钥，又是 17。恢复点必须是手机真的接受了本机（数据通道建立 / 首帧视频），
+        // 见 KotlinAccessoryAuthenticator.noteFullyConnected / noteFirstVideoFrame。
     }
 
     @Synchronized
