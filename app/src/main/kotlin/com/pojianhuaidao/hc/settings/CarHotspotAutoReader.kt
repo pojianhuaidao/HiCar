@@ -6,20 +6,39 @@ import android.os.SystemClock
 // 「热点读取：…」这些行一条都没落进去，车主导出的日志里看不出热点到底是哪一层被拒。
 import com.pojianhuaidao.hc.platform.log.Log
 import com.pojianhuaidao.hc.platform.wifi.SoftApConfigReader
+import com.pojianhuaidao.hc.platform.wifi.WifiBand
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * 车机自带热点的名称和密码：直接读车机系统里保存的热点配置（只读，不改车机的热点设置）。
  *
  * 读取要走系统属性、配置文件、系统设置几层兜底，最长约 1.5 秒，不能压在连接流程所在的主线程上，所以先在
  * 后台读一次缓存起来，连接时只取缓存；缓存超过 [TTL_MS] 就当没读过，顺手在后台再读一次。
+ *
+ * 0.3.45：读到一次真值就存到本机，以后读不到时拿存下的那份兜底。现场（12-14 08:45）车机重启后网络 ADB
+ * 授权失效，几路读取同时被拒、热点却明明开着，App 直接报「读不到热点配置」，连接根本起不来；存一份真值
+ * 就能绕开这个死结。读得到真值时以真值优先，真值会覆盖它。
  */
 internal object CarHotspotAutoReader {
 
     /** 缓存多久算过期：够覆盖一次上车连接，又能让用户改完车机热点名后重开 App 生效。 */
     private const val TTL_MS = 5 * 60_000L
 
+    /** 兜底值的有效期：车机热点名和密码会随原厂 HiCar 连接而变，太久以前的留着只会把手机引错。 */
+    private const val LAST_GOOD_TTL_MS = 7L * 24 * 60 * 60_000
+
     /** 逐路读取经过写进诊断日志用的 tag（道理同 [SoftApConfigReader]：读不到时必须能看出是哪一步被拒）。 */
     private const val TAG = "HiCar-Hotspot"
+
+    private const val PREFS = "hicar_car_hotspot_last_good"
+    private const val KEY_NAME = "name"
+    private const val KEY_PASS = "pass"
+    private const val KEY_BAND = "band"
+    private const val KEY_CHANNEL = "channel"
+    private const val KEY_SECURITY = "security"
+    private const val KEY_AT = "at"
 
     private val lock = Any()
 
@@ -27,11 +46,22 @@ internal object CarHotspotAutoReader {
     private var cachedAt = 0L
     private var reading = false
 
+    /** 存兜底值用的 application context：只在 [warmUp] 里记一次，避免把 Activity 之类的引用留住。 */
+    @Volatile
+    private var appContext: Context? = null
+
+    /** 兜底值读出来以后在内存留一份，省得每次判定都去读一遍 SharedPreferences。 */
+    private var lastGood: SoftApConfigReader.Result? = null
+    private var lastGoodChecked = false
+
+    /** 兜底值只写一次日志，别每次判定都刷一行。 */
+    private var lastGoodLogged = false
+
     /** 读到的车机热点，还没读到或已过期就是 null。只读缓存，不阻塞调用方。 */
     fun cached(): SoftApConfigReader.Result? = synchronized(lock) {
-        val result = cached ?: return null
-        if (SystemClock.elapsedRealtime() - cachedAt > TTL_MS) return null
-        result
+        val result = cached
+        if (result != null && SystemClock.elapsedRealtime() - cachedAt <= TTL_MS) return result
+        return storedLastGood()
     }
 
     /**
@@ -42,6 +72,7 @@ internal object CarHotspotAutoReader {
      */
     fun warmUp(context: Context, force: Boolean = false, askApproval: Boolean = false) {
         val app = context.applicationContext
+        appContext = app
         synchronized(lock) {
             if (reading) return
             if (!force && cached() != null) return
@@ -68,6 +99,7 @@ internal object CarHotspotAutoReader {
                         }
                     ),
             )
+            if (result != null && result.confident && result.networkName.isNotEmpty()) remember(app, result)
             synchronized(lock) {
                 cached = result
                 cachedAt = SystemClock.elapsedRealtime()
@@ -81,6 +113,70 @@ internal object CarHotspotAutoReader {
         synchronized(lock) {
             cached = null
             cachedAt = 0L
+            lastGood = null
+            lastGoodChecked = false
+            lastGoodLogged = false
         }
     }
+
+    /** 把这次真读到的热点配置存到本机，供以后读不到时兜底。口令只落在应用自己的私有目录里。 */
+    private fun remember(context: Context, result: SoftApConfigReader.Result) {
+        runCatching {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_NAME, result.networkName)
+                .putString(KEY_PASS, result.passphrase)
+                .putString(KEY_BAND, result.band?.name)
+                .putInt(KEY_CHANNEL, result.channel)
+                .putInt(KEY_SECURITY, result.securityType ?: -1)
+                .putLong(KEY_AT, System.currentTimeMillis())
+                .apply()
+            synchronized(lock) {
+                lastGood = null
+                lastGoodChecked = false
+            }
+        }
+    }
+
+    /** 上一次存下来的热点配置；没存过、或存得太久，返回 null。 */
+    private fun storedLastGood(): SoftApConfigReader.Result? {
+        if (lastGoodChecked) return lastGood
+        val app = appContext ?: return null
+        lastGoodChecked = true
+        lastGood = runCatching {
+            val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val name = prefs.getString(KEY_NAME, null).orEmpty()
+            val pass = prefs.getString(KEY_PASS, "").orEmpty()
+            val at = prefs.getLong(KEY_AT, 0L)
+            if (name.isEmpty() || at <= 0L) return@runCatching null
+            val age = System.currentTimeMillis() - at
+            if (age < 0L || age > LAST_GOOD_TTL_MS) return@runCatching null
+            val band = prefs.getString(KEY_BAND, null)
+                ?.let { value -> WifiBand.values().firstOrNull { it.name == value } }
+            val security = prefs.getInt(KEY_SECURITY, -1).takeIf { it >= 0 }
+            SoftApConfigReader.Result(
+                name,
+                pass,
+                band,
+                SoftApConfigReader.Source.LAST_GOOD,
+                prefs.getInt(KEY_CHANNEL, 0),
+                security,
+            )
+        }.getOrNull()
+        val stored = lastGood
+        if (stored != null && !lastGoodLogged) {
+            lastGoodLogged = true
+            Log.i(
+                TAG,
+                "热点读取：这次读不到车机热点，用本机存下的上次那份兜底（存于 " + stamp(app) +
+                    "，名称长度 " + stored.networkName.length +
+                    (if (stored.passphrase.isEmpty()) "，无密码" else "，有密码") + "）",
+            )
+        }
+        return stored
+    }
+
+    private fun stamp(context: Context): String = runCatching {
+        val at = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_AT, 0L)
+        if (at <= 0L) "未知时间" else SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(at))
+    }.getOrDefault("未知时间")
 }

@@ -26,7 +26,7 @@ internal object UpdateChecker {
     private const val TAG = "HiCar-Update"
 
     /** 更新来源仓库。 */
-    const val REPO_PATH = "pojianhuaidao/openHC"
+    const val REPO_PATH = "pojianhuaidao/HiCar"
 
     private const val RELEASES_URL = "https://api.github.com/repos/$REPO_PATH/releases?per_page=20"
 

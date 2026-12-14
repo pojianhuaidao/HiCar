@@ -180,7 +180,8 @@ class WifiDirectGroupOwner(
         if (!on) {
             return fail(
                 "车机 WiFi 关着，建不了直连组（等了 ${WIFI_ON_WAIT_MS / 1000} 秒也没开）。" +
-                    "先在车机设置里打开 WiFi，再点一次开始",
+                    "车机自带热点开着时网卡被热点占住，WiFi 必然关着——先在车机设置里关掉热点再点一次开始；" +
+                    "不想关热点就把无线方式改成「车机自带热点」",
             )
         }
         checkLocation()
