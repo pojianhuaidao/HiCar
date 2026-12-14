@@ -42,7 +42,7 @@ secrets/
 
 ```powershell
 # 在旧电脑上执行：带 secrets，排除构建缓存和产物
-robocopy D:\project\openHC E:\project\openHC /E /XD .git .gradle build .kotlin output /XF *.log
+robocopy D:\project\HiCar E:\project\HiCar /E /XD .git .gradle build .kotlin output /XF *.log
 ```
 
 要连历史提交一起带走，就别排除 `.git`（排除后新电脑要重新 clone，再手动补 `secrets/`）。

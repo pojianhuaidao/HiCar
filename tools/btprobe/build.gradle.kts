@@ -12,11 +12,11 @@ base {
 }
 
 android {
-    namespace = "io.github.gcbond.openhc.btprobe"
+    namespace = "com.pojianhuaidao.hc.btprobe"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
-        applicationId = "io.github.gcbond.openhc.btprobe"
+        applicationId = "com.pojianhuaidao.hc.btprobe"
         minSdk = libs.versions.minSdk.get().toInt()
         versionCode = 1
         versionName = "0.1.0"

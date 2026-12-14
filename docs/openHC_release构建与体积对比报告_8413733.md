@@ -71,7 +71,7 @@ $env:OPENHC_SIGNING="<signing.properties：storeFile/storePassword/keyAlias/keyP
 | release APK | 11,322,202 B | 11,321,589 B | **−613 B（−0.01%）** |
 | dex 压缩合计 | 9,340,330 B | 9,334,705 B | −5,625 B |
 | dex 数量 | 4 | 4 | 0 |
-| 自有类（io/github/gcbond/openhc/*） | 1,682 | 1,673 | −9 |
+| 自有类（com/pojianhuaidao/hc/*） | 1,682 | 1,673 | −9 |
 
 源码层面：15 个文件改动、225 行插入、298 行删除（净 −73 行），无新增第三方依赖、无新增资源文件、无 manifest 组件变更、无 minify/shrink 配置变更。类级别表现为：删除的主要是 `BluetoothSettingsSectionKt` 的手填地址输入区（6 个 lambda/Composable 合成类）与 `LePairingNames$restoreWhenBluetoothOn$receiver$1`；`BluetoothAddressPolicy` 等新逻辑编译进已有 dex，未新增独立类。
 

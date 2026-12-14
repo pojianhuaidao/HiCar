@@ -50,7 +50,7 @@ val identityDir: File? = (
     }
 
 android {
-    namespace = "io.github.gcbond.openhc"
+    namespace = "com.pojianhuaidao.hc"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {

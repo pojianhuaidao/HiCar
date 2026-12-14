@@ -124,7 +124,7 @@
 先看[常见问题](#常见问题)。还没解决的，请在 [Issues](https://github.com/GGBondLab/HiCar/issues) 里写明：车机型号和安卓版本、
 手机型号和系统版本、有线还是无线、操作步骤、期望和实际结果、出问题的时间，并附上诊断日志：出问题以后在 HiCar
 「设置 → 诊断 → 导出诊断日志」，把生成的文件附上（安卓 10 起在「下载/HiCar」文件夹；更早的系统在
-`Android/data/io.github.gcbond.openhc/files/HiCar`）。
+`Android/data/com.pojianhuaidao.hc/files/HiCar`）。
 安全问题和连接参数的说明见 [安全说明](SECURITY.md)。
 
 ## 构建

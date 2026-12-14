@@ -36,7 +36,7 @@ release-signing.properties
 captures/
 
 # 连接参数不进仓库：构建时从本机目录注入（见 app/build.gradle.kts）
-/app/src/main/assets/openhc-identity.json
+/app/src/main/assets/hicar-identity.json
 
 # 归档产物（APK、构建信息、图标预览、报告）不进仓库
 /output/

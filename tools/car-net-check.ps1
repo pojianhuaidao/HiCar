@@ -12,14 +12,14 @@ HiCar 现场网络取证脚本（完全离线，不需要 AI、不需要外网�
      powershell -ExecutionPolicy Bypass -File car-net-check.ps1 -CarIp 192.168.214.181 -Port 39325
 
 输出：
-  D:\project\openHC\output\car-net-logs\car-net-<时间戳>.txt
+  D:\project\HiCar\output\car-net-logs\car-net-<时间戳>.txt
   跑完把 txt 带回家即可。
 #>
 
 param(
     [string]$CarIp = "192.168.214.181",
     [int]$Port = 0,
-    [string]$OutDir = "D:\project\openHC\output\car-net-logs",
+    [string]$OutDir = "D:\project\HiCar\output\car-net-logs",
     [switch]$Scan
 )
 

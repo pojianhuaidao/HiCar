@@ -134,7 +134,7 @@
         <!--
             WiFi 直连建组探测（调试用，只在验证「车机能不能建 P2P GO」时存在）：
             没有 launcher 入口，不占桌面图标，只能显式拉起：
-            adb shell am start -n com.pojianhuaidao.hc/io.github.gcbond.openhc.p2p.P2pProbeActivity
+            adb shell am start -n com.pojianhuaidao.hc/com.pojianhuaidao.hc.p2p.P2pProbeActivity
             验证完连同 p2p/P2pProbeActivity.kt 一起删掉。
         -->
         <activity

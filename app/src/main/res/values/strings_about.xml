@@ -3,7 +3,7 @@
 <resources>
     <string name="about_group">关于</string>
 
-    <string name="about_app_title">OpenHC · HiCar</string>
+    <string name="about_app_title">HiCar</string>
     <string name="about_version">版本 %1$s（%2$d，%3$s）</string>
     <string name="about_source">更新来源 %1$s</string>
     <string name="about_source_hint">更新只从上面这个仓库的最新发布里取，不连别的服务器。</string>
@@ -35,5 +35,5 @@
 
     <string name="about_notify_channel">更新提醒</string>
     <string name="about_notify_title">发现新版本 %1$s</string>
-    <string name="about_notify_text">打开 OpenHC，在「设置 → 关于」里下载安装</string>
+    <string name="about_notify_text">打开 HiCar，在「设置 → 关于」里下载安装</string>
 </resources>

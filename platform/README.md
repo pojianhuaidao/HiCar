@@ -177,7 +177,7 @@ projectionView.onInput = { input ->
     取走的推算时间，两种做法之差就是节拍多出来的延迟，也直接给在「节拍多等」；「到达抖动」是两帧到达间隔与手机时间戳
     间隔之差（传输和接收这一路加的抖动），「手机间隔」是手机时间戳间隔的最小～最大值（手机出帧本身匀不匀）。
 - 线程模型、缓存与重放、丢帧与恢复、低延迟的做法写在 `VideoDecoder` 的类注释里；多指的处理规则写在 `TouchMapper` 的类注释里。
-- 调试构建多一个「HiCar 投屏演示」页（不放桌面图标，用 `adb shell am start -n io.github.gcbond.openhc/.demo.ProjectionDemoActivity` 打开）：不连手机，播放运行时现生成的合成码流，用来在车机上检查解码、
+- 调试构建多一个「HiCar 投屏演示」页（不放桌面图标，用 `adb shell am start -n com.pojianhuaidao.hc/.demo.ProjectionDemoActivity` 打开）：不连手机，播放运行时现生成的合成码流，用来在车机上检查解码、
   显示比例、全屏、切后台恢复和触摸换算（十字准星应当正好在手指下面）。点「暂停出帧」后切后台再回来，
   画面应当马上回到暂停时的那一帧（重放缓存）。
 

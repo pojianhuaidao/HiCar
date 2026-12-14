@@ -64,7 +64,7 @@ jobs:
         id: signing
         env:
           # 正式签名密钥（PKCS12）的 Base64 与密码，只放 secret，不进仓库。
-          # 本地留档：D:\project\openHC\output\signing\（已 gitignore）。
+          # 本地留档：D:\project\HiCar\output\signing\（已 gitignore）。
           HICAR_KEYSTORE_BASE64: ${{ secrets.HICAR_KEYSTORE_BASE64 }}
           HICAR_STORE_PASSWORD: ${{ secrets.HICAR_STORE_PASSWORD }}
           HICAR_KEY_ALIAS: ${{ secrets.HICAR_KEY_ALIAS }}

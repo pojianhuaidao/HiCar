@@ -16,8 +16,8 @@
 
 | 风味 | targetSdk | 包名 | 桌面名称 |
 |---|---|---|---|
-| `t36` | 36（与正式应用一致） | `io.github.gcbond.openhc.btprobe.t36` | 蓝牙探针 t36 |
-| `t26` | 26 | `io.github.gcbond.openhc.btprobe.t26` | 蓝牙探针 t26 |
+| `t36` | 36（与正式应用一致） | `com.pojianhuaidao.hc.btprobe.t36` | 蓝牙探针 t36 |
+| `t26` | 26 | `com.pojianhuaidao.hc.btprobe.t26` | 蓝牙探针 t26 |
 
 两个风味的清单和代码完全相同，只差 targetSdk。系统按应用的 targetSdk 决定放行哪些隐藏接口，所以把两个装在同一台设备上
 各测一遍，差别就是 targetSdk 造成的。minSdk 都是 23（安卓 6.0）。
@@ -61,7 +61,7 @@ adb install -r hicar-btprobe-t26-debug.apk
 - **屏幕**：每项显示 成功 / 失败 / 异常 / 跳过 和具体值，文字可以长按选择。
 - **复制全部结果**：纯文本，按分组列出。
 - **保存到文件**：存到 `Android/data/<包名>/files/btprobe-<风味>-<时间>.txt`，例如
-  `adb pull /sdcard/Android/data/io.github.gcbond.openhc.btprobe.t36/files/`。
+  `adb pull /sdcard/Android/data/com.pojianhuaidao.hc.btprobe.t36/files/`。
 - **logcat**：每项一行，标签 `HiCar-BtProbe`：`adb logcat -s HiCar-BtProbe`。
 
 **地址的显示规则**：屏幕上是完整值；复制、存文件、logcat 里的本机地址和对端地址只留第一段和最后两段
