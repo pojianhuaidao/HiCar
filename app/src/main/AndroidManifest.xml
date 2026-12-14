@@ -158,6 +158,37 @@
                 android:resource="@xml/usb_device_filter" />
         </activity-alias>
 
+        <!--
+            兼容旧快捷方式（0.3.47）：0.3.44 及更早版本的组件类名是 io.github.gcbond.openhc.*，包名切割后
+            车机桌面、停靠栏里记着旧组件名（com.pojianhuaidao.hc/io.github.gcbond.openhc.MainActivity）的图标
+            会找不到目标，点下去被系统直接丢弃——没界面、不闪退、什么提示都没有。
+            activity-alias 的名字允许写成完整全限定名、且不要求有真实类存在，所以这里补一个同名别名指到新的
+            MainActivity，旧图标不用手动重拖就能正常打开。
+            故意不带 intent-filter：不会多出第二个桌面图标，也不出现在应用列表，只响应显式组件启动。
+        -->
+        <activity-alias
+            android:name="io.github.gcbond.openhc.MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:targetActivity=".MainActivity" />
+
+        <!--
+            同上：旧版的 USB 插入别名。真正生效的是上面 .UsbAttachAlias（设置「插线时不再弹窗」启停它），
+            这里保留旧名只为让升级前写下的旧组件绑定还能解析，启用状态维持旧包的默认值（关）。
+        -->
+        <activity-alias
+            android:name="io.github.gcbond.openhc.UsbAttachAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_device_filter" />
+        </activity-alias>
+
         <!-- 开机自动打开（设置里的开关启停它，默认停用）：开机广播只有系统能发。 -->
         <receiver
             android:name=".startup.BootStartReceiver"
