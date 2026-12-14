@@ -64,7 +64,9 @@ object WifiRestorePolicy {
     data class Decision(val action: WifiRestoreAction, val done: Boolean)
 
     fun decide(input: Input): Decision = when {
-        !input.settingEnabled -> Decision(WifiRestoreAction.NONE, done = true)
+        // 0.3.46：车机 WiFi 是被我们的热点顶掉的，就必须还回去——「退出后恢复车机 WiFi」这个设置只决定
+        // 安卓 10 起要不要弹提示让车主自己开。以前设置一关就什么都不做，热点关掉后车机 WiFi 一直关着，
+        // 原厂 HiCar 连自己的热点都开不起来，车主看到的就是「原厂 HiCar 也连不上，只能重启车机」。
         !input.wifiTakenDown -> Decision(WifiRestoreAction.NONE, done = true)
         input.hotspotBusy -> Decision(if (input.lastCheck) WifiRestoreAction.NONE else WifiRestoreAction.CHECK_LATER, done = false)
         input.wifiEnabledNow -> Decision(WifiRestoreAction.NONE, done = true)
@@ -73,7 +75,7 @@ object WifiRestorePolicy {
         } else {
             Decision(WifiRestoreAction.CHECK_LATER, done = false)
         }
-        input.lastCheck -> Decision(WifiRestoreAction.ASK_USER, done = true)
+        input.lastCheck -> Decision(if (input.settingEnabled) WifiRestoreAction.ASK_USER else WifiRestoreAction.NONE, done = true)
         else -> Decision(WifiRestoreAction.CHECK_LATER, done = false)
     }
 }
@@ -119,10 +121,8 @@ internal class WifiRestorer(
         // 本进程没开过热点就什么都不用做（也不必为此起热点那边的线程）。
         val hotspots = LocalHotspotOwner.existing() ?: return
         if (!hotspots.stationWasOnBeforeHotspot) return
-        if (!settingEnabled()) {
-            hotspots.clearStationNote()
-            return
-        }
+        // 0.3.46：不再因为设置关着就直接跳过——WiFi 是我们开热点顶掉的，必须还回去，
+        // 否则原厂 HiCar 连热点都开不起来（只能重启车机）。设置只影响安卓 10 起要不要弹提示。
         val delays = WifiRestorePolicy.CHECK_DELAYS_MILLIS
         for ((index, delay) in delays.withIndex()) {
             val check = Runnable { check(userStopped, lastCheck = index == delays.lastIndex) }
@@ -170,7 +170,7 @@ internal class WifiRestorer(
             WifiRestoreAction.ENABLE_WIFI -> {
                 val ok = enableWifi()
                 log("恢复车机 WiFi：车机 WiFi 还关着，请求打开 = $ok")
-                if (!ok && lastCheck) showCard()
+                if (!ok && lastCheck && settingEnabled()) showCard()
             }
             WifiRestoreAction.ASK_USER -> {
                 log("恢复车机 WiFi：车机 WiFi 没有自己回来，这个系统版本应用打不开 WiFi，提示车主去系统里打开")

@@ -1780,6 +1780,12 @@ class WirelessController(
         val cause = current.causes.result()
         Log.i(TAG, "第 ${current.id} 次无线连接已收尾：$cause")
         apply(WirelessSignal.AttemptFinished(cause))
+        // 0.3.46：车机 WiFi 被我们开热点顶掉过就必须还回去。
+        // 以前这句挂在 [syncHotspotStandby] 里，而那里 wanted 恒为 false、hotspotStandby 初值也是 false，
+        // 状态没变化就直接 early return —— 恢复逻辑一次都跑不到，车机 WiFi 停在关着，
+        // 车主的原厂 HiCar 也连不上，只能重启车机。这里是一次连接收尾的唯一出口（含失败、超时、
+        // 用户停止、服务被系统收回），所以恢复必须在这儿做。
+        wifiRestore.onConnectionOver(userStopped = lastEndByUser)
         afterAttempt(current)
     }
 
@@ -1787,6 +1793,11 @@ class WirelessController(
     private fun afterAttempt(current: Attempt) {
         // 热点跟着连接走：连接结束就关、复查车机 WiFi（见 [syncHotspotStandby]）。不再自动回到等待。
         lastEndByUser = current.stopReason == StopReason.USER
+        // 0.3.46：这一轮用「本机存下的上次那份车机热点」去连却没连成，就把那份删掉。
+        // 原厂 HiCar 每次连过车机都会换热点名和密码，旧值留着只会一直被拿去重试。
+        if (!current.projected && CarHotspotAutoReader.usedLastGood()) {
+            CarHotspotAutoReader.forgetLastGood("用它连了一次没连成")
+        }
         // 这次真的投上屏了（不是失败循环里的一轮）：失败后的重开退避从头算。
         if (current.projected) {
             manualReopenTimes = 0
@@ -2045,10 +2056,13 @@ class WirelessController(
 
     /**
      * 按现在的情况开着或关掉留着的热点。有连接在进行就开着（车机主动回连要等连上手机的蓝牙控制通道）；连接结束
-     * （或切到仅有线、有线接手）就关掉，「退出后恢复车机 WiFi」开着时复查车机 WiFi（下一次又开热点时作废）。
+     * （或切到仅有线、有线接手）就关掉。
+     *
+     * 0.3.46：这里只管热点本身，**不再负责恢复车机 WiFi**——恢复挂在 [maybeFinish]（一次连接收尾的唯一出口）。
+     * 挂在这里会因为「热点状态没有变化」被下面那行直接跳过，恢复逻辑一次都跑不到（0.3.44 及以前就是这样：
+     * 热点顶掉的车机 WiFi 一直不还回去，原厂 HiCar 连热点都开不起来，只能重启车机）。
      */
     private fun syncHotspotStandby() {
-        val current = attempt
         // 车机主动回连要等车机连上手机的蓝牙控制通道才开：手机不在旁边时不顶掉车机自己的 WiFi。
         // 建直连组的连接不开热点（开热点会停掉车机 WiFi，组就建不起来了）。
         // 用车机自带热点的连接也不开：开本地热点会把车主开的热点挤掉。
@@ -2057,7 +2071,6 @@ class WirelessController(
         if (wanted == hotspotStandby) return
         hotspotStandby = wanted
         LocalHotspotOwner.existing()?.coolDown()
-        wifiRestore.onConnectionOver(userStopped = lastEndByUser)
     }
 
     /** 申请把热点开好留着；之前排的「恢复车机 WiFi」复查作废（WiFi 马上又会被热点顶掉）。 */

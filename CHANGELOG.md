@@ -1,3 +1,24 @@
+## 0.3.46（无线状态修复）
+
+- 修复（连不上之后原厂 HiCar 也连不上、只能重启车机）：**车机 WiFi 被本应用开热点顶掉后，恢复逻辑一次都没跑到。**
+  `syncHotspotStandby()` 里 `wanted` 恒为 `false`、`hotspotStandby` 初值也是 `false`，第一行 `if (wanted == hotspotStandby) return`
+  直接返回，挂在它后面的 `wifiRestore.onConnectionOver(...)` 是死代码。现场 12-14 08:45 之后的症状就是这条：本应用连不上、
+  车机 WiFi 停在关着，原厂 HiCar 连热点都开不起来。现在恢复改挂到 `maybeFinish()`——一次连接收尾的唯一出口（失败、超时、
+  用户停止、服务被系统收回都汇聚到这里）。
+- 修复（退出后恢复车机 WiFi 的设置关着也不还）：`WifiRestorePolicy.decide()` 原来第一分支 `!settingEnabled -> NONE(done=true)`、
+  `WifiRestorer.onConnectionOver()` 也提前返回。设置只决定安卓 10 起要不要弹提示，WiFi 既然是我们顶掉的就必须还回去，
+  否则原厂 HiCar 连不上。设置关着且到点仍关时改走一次恢复，不再只弹卡。
+- 修复（直连组失败/丢失后残留占住 P2P）：`WifiDirectGroup.fail()`/`lose()` 原来只置 `ENDED`、摘回调、报事件，
+  不拆已经建起来或正在建的组，残留组会一直占着 WiFi/P2P，后续（包括原厂 HiCar）建组失败。现在 `CREATING`/`WAITING_GROUP`/`READY`
+  三种状态失败或丢失时都调用 `cleanupGroupAfterFailure()` 尽力 `removeGroup`，`ENDED` 之前的路径不漏。
+- 修复（本地热点不再顶掉车机/原厂 HiCar 已开的热点）：`LocalHotspot.requestNow()` 申请前先看快照，网卡上已有热点网关
+  （`wlan*`/`ap*` 且 IPv4 以 `.1`/`.254` 结尾）时直接拒绝，不再调 `startLocalOnlyHotspot`；自身热点刚关的 5 秒宽限期内仍允许重开。
+- 修复（0.3.45 热点兜底被旧值锁死）：原厂 HiCar 连过车机就会换热点名和密码，0.3.45 的 `LAST_GOOD` 兜底在 7 天内反复拿旧值去连。
+  现在 `LAST_GOOD` **只当一次**：首次使用起 60 秒内有效，超时即作废并清空，引导车主填车机设置里显示的热点名和密码；
+  用它连失败后（`afterAttempt`）当场 `forgetLastGood`，不再拿失配值重试。
+- 未动：认证握手（0x8080 免码回连、PIN 配对）、投屏与播放链路一行未改。
+- 版本号升到 0.3.46（346）。
+
 ## 0.3.45（无线连接修复）
 
 - 修复（车机热点读不到时连不上）：车机热点配置只要读到过一次就存一份到本机（应用私有目录），以后几路读取全被拒时

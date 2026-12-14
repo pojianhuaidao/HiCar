@@ -100,6 +100,12 @@ class LocalHotspotOwner private constructor(context: Context) {
     private var reservation: Any? = null
 
     /**
+     * 0.3.46：本应用上一次关掉自己热点的时刻。刚关掉的那几秒里网卡上还会有热点地址（系统拆热点是异步的），
+     * 这时不能把它当成「车机自己的热点正开着」，否则刚关就开不回来了。
+     */
+    private var releasedAt = 0L
+
+    /**
      * 不再用的热点对象，一直留着、不让它被回收。系统回收它时会再调一次关闭，而关闭停的是本进程**当前**的热点申请，
      * 不管当初是哪一次给的：上一次连接的热点对象被回收，就把下一次连接刚开好的热点关掉，车机这边的连接全被掐断
      * （读写报「Software caused connection abort」）。每次连接最多多留一个，进程退出时一起释放。
@@ -345,6 +351,19 @@ class LocalHotspotOwner private constructor(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return rejected("安卓 8.0 以下没有本地热点")
         val manager = wifi ?: return rejected("拿不到系统的 WiFi 服务")
         before = snapshot()
+        // 0.3.46：车机自己的热点正开着（多半是原厂 HiCar 开的）就先别开本应用的热点。
+        // 系统只留一个热点：再开一个会把原来那个顶掉，而原厂 HiCar 不会自己把热点要回来，
+        // 车主看到的就是「咱们连不上、原厂 HiCar 也连不上，只能重启车机」。
+        // 刚关掉自己热点的那几秒不算（网卡上的地址是上一轮自己的热点还没拆干净）。
+        val ownClosedRecently = releasedAt != 0L && now() - releasedAt < OWN_CLOSE_GRACE_MS
+        if (reservation == null && !ownClosedRecently) {
+            hotspotInUse()?.let { inUse ->
+                return rejected(
+                    "车机自己的热点正开着（$inUse）：本应用不再开热点顶掉它（顶掉之后原厂 HiCar 连不上，只能重启车机）。" +
+                        "请在设置页填车机设置里显示的热点名和密码，或用「车机自带热点」方式连接",
+                )
+            }
+        }
         infoWatcher?.reset()
         infoWatcher?.register()
         // 顺手让本机 ADB 那条线去读热点信息：系统给的热点名/口令在新车机上常常是空的，那边能补上。
@@ -442,6 +461,7 @@ class LocalHotspotOwner private constructor(context: Context) {
         infoWatcher?.unregister()
         val held = reservation ?: return
         reservation = null
+        releasedAt = now()
         closeQuietly(held)
         retire(held)
     }
@@ -593,6 +613,24 @@ class LocalHotspotOwner private constructor(context: Context) {
     /** 开着的网卡和上面的 IPv4（不含回环、链路本地）。 */
     private fun snapshot(): Map<String, Set<String>> = InterfaceAddresses.ipv4Snapshot()
 
+    /**
+     * 0.3.46：已经有热点在用（只读判断）。热点网卡上会有形如 x.x.x.1 或 x.x.x.254 的网关地址：
+     * 本应用自己开的是 .254（见日志里的 192.168.174.254），原厂 HiCar 在这台车机上开的也是同一路本地热点。
+     * 有这种地址就说明车机热点正开着，再开一个会把原来那个顶掉。
+     */
+    private fun hotspotInUse(): String? = try {
+        before.entries.firstNotNullOfOrNull { (name, addresses) ->
+            if (!name.startsWith("wlan") && !name.startsWith("ap")) {
+                null
+            } else {
+                addresses.firstOrNull { it.endsWith(".1") || it.endsWith(".254") }?.let { "网卡 $name 上地址 $it" }
+            }
+        }
+    } catch (e: RuntimeException) {
+        // 读不到网卡就按「没有热点」处理：不能因为这个判断把连接整条堵死。
+        null
+    }
+
     /** 安卓 11 起以高 targetSdk 运行时一般返回 null（系统不给普通应用网卡 MAC），由 [LocalHotspotRules.pickBssid] 退到反推或占位值。 */
     private fun hardwareAddress(name: String): ByteArray? = InterfaceAddresses.hardwareAddress(name)
 
@@ -611,6 +649,9 @@ class LocalHotspotOwner private constructor(context: Context) {
 
         /** 停掉后过这么久才关热点：让会话收尾时最后几个包先发出去。 */
         const val STOP_DRAIN_MS = 200L
+
+        /** 0.3.46：本应用刚关掉自己热点后，这段时间内网卡上的热点地址不算「车机自己的热点」。 */
+        const val OWN_CLOSE_GRACE_MS = 5_000L
 
         private const val MIN_GAP_TEXT = "3.5 秒"
 

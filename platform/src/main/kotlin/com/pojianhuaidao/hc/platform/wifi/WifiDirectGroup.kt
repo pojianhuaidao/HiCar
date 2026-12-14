@@ -561,10 +561,15 @@ class WifiDirectGroupOwner(
 
     private fun fail(message: String) {
         if (stage == Stage.ENDED) return
+        // 0.3.46：只要建组请求已经发出（或组已经建起来），失败就得把它拆掉。
+        // 以前这里只记日志、不拆组：直连组留在车机上一直占着 WiFi/P2P，车主看到的就是
+        // 「咱们连不上，原厂 HiCar 也连不上，重启车机才恢复」。
+        val mayHaveGroup = stage == Stage.CREATING || stage == Stage.WAITING_GROUP || stage == Stage.READY
         stage = Stage.ENDED
         handler.removeCallbacks(poll)
         handler.removeCallbacks(watch)
         log("直连组没建成：$message")
+        if (mayHaveGroup) cleanupGroupAfterFailure()
         if (!stopped) events.onFailed(message)
     }
 
@@ -573,7 +578,17 @@ class WifiDirectGroupOwner(
         stage = Stage.ENDED
         handler.removeCallbacks(watch)
         log(message)
+        cleanupGroupAfterFailure()
         if (!stopped) events.onLost(message)
+    }
+
+    /**
+     * 0.3.46：失败 / 丢失后把本机建的直连组拆掉，尽力而为（拆不掉也只写日志）。
+     * 不拆的话组会一直占着 WiFi 和 P2P：车机自己的热点、原厂 HiCar 都连不上，只能重启车机。
+     */
+    private fun cleanupGroupAfterFailure() {
+        log("收拾现场：把车机上残留的直连组拆掉，别让 WiFi/P2P 一直被占着")
+        removeGroup { log("收拾现场：残留直连组的拆除请求已发出") }
     }
 
     // ---------------------------------------------------------------- 系统调用的小包装

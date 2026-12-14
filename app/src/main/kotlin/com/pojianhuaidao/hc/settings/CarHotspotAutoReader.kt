@@ -32,6 +32,12 @@ internal object CarHotspotAutoReader {
     /** 逐路读取经过写进诊断日志用的 tag（道理同 [SoftApConfigReader]：读不到时必须能看出是哪一步被拒）。 */
     private const val TAG = "HiCar-Hotspot"
 
+    /**
+     * 0.3.46：兜底值只用一次的判定窗口。同一次连接里反复取用是正常的（一次连接会读好几遍），
+     * 超过这个时间还在拿这份旧值，说明它已经被反复拿去试过了，不该再兜底。
+     */
+    private const val LAST_GOOD_ONE_SHOT_MS = 60_000L
+
     private const val PREFS = "hicar_car_hotspot_last_good"
     private const val KEY_NAME = "name"
     private const val KEY_PASS = "pass"
@@ -56,6 +62,9 @@ internal object CarHotspotAutoReader {
 
     /** 兜底值只写一次日志，别每次判定都刷一行。 */
     private var lastGoodLogged = false
+
+    /** 0.3.46：这份兜底值第一次被拿去用的时刻（0 表示这次还没用过）。 */
+    private var lastGoodUsedAt = 0L
 
     /** 读到的车机热点，还没读到或已过期就是 null。只读缓存，不阻塞调用方。 */
     fun cached(): SoftApConfigReader.Result? = synchronized(lock) {
@@ -116,6 +125,7 @@ internal object CarHotspotAutoReader {
             lastGood = null
             lastGoodChecked = false
             lastGoodLogged = false
+            lastGoodUsedAt = 0L
         }
     }
 
@@ -133,6 +143,7 @@ internal object CarHotspotAutoReader {
             synchronized(lock) {
                 lastGood = null
                 lastGoodChecked = false
+                lastGoodUsedAt = 0L
             }
         }
     }
@@ -163,17 +174,51 @@ internal object CarHotspotAutoReader {
             )
         }.getOrNull()
         val stored = lastGood
-        if (stored != null && !lastGoodLogged) {
-            lastGoodLogged = true
-            Log.i(
-                TAG,
-                "热点读取：这次读不到车机热点，用本机存下的上次那份兜底（存于 " + stamp(app) +
-                    "，名称长度 " + stored.networkName.length +
-                    (if (stored.passphrase.isEmpty()) "，无密码" else "，有密码") + "）",
-            )
+        if (stored != null) {
+            // 0.3.46：这份兜底只当一次用。原厂 HiCar 每次连过车机，车机热点名和密码都会换一套，
+            // 旧值拿去连只会一遍遍失败（还会白开一轮热点），所以用过一次之后不再兜底，改成提示车主手填。
+            val usedAt = lastGoodUsedAt
+            if (usedAt == 0L) {
+                lastGoodUsedAt = SystemClock.elapsedRealtime()
+                Log.i(
+                    TAG,
+                    "热点读取：这次读不到车机热点，用本机存下的上次那份兜底（存于 " + stamp(app) +
+                        "，名称长度 " + stored.networkName.length +
+                        (if (stored.passphrase.isEmpty()) "，无密码" else "，有密码") +
+                        "）：原厂 HiCar 连过就会换热点，这份只当这一次",
+                )
+            } else if (SystemClock.elapsedRealtime() - usedAt > LAST_GOOD_ONE_SHOT_MS) {
+                Log.i(TAG, "热点读取：上次存下的车机热点已经不当兜底了（原厂 HiCar 连过就会换热点名和密码），请在设置页手填车机设置里显示的热点名和密码")
+                lastGood = null
+                return null
+            }
         }
+        lastGoodLogged = stored != null
         return stored
     }
+
+    /**
+     * 0.3.46：这份兜底值确定没用了（用它连过一次没连上）：把本机存的那份删掉，下次只提示车主手填。
+     * 不删的话，旧热点名和密码会一直拿去重试，车机热点其实早就被原厂 HiCar 换过了。
+     */
+    fun forgetLastGood(reason: String) {
+        val app = appContext ?: return
+        runCatching {
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+            synchronized(lock) {
+                lastGood = null
+                lastGoodChecked = true
+                lastGoodUsedAt = 0L
+                lastGoodLogged = true
+                cached = null
+                cachedAt = 0L
+            }
+            Log.i(TAG, "热点读取：本机存下的上次那份车机热点作废（$reason）：原厂 HiCar 连过就会换热点，请在设置页手填车机设置里显示的热点名和密码")
+        }.onFailure { Log.i(TAG, "热点读取：清本机存下的车机热点失败（${it.message}）") }
+    }
+
+    /** 这次连接用没用上「上次存下的车机热点」兜底（用上且没连成，就该把它作废）。 */
+    fun usedLastGood(): Boolean = synchronized(lock) { lastGoodUsedAt != 0L }
 
     private fun stamp(context: Context): String = runCatching {
         val at = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_AT, 0L)

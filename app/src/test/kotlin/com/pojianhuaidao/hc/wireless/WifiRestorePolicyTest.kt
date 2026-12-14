@@ -24,8 +24,12 @@ class WifiRestorePolicyTest {
     private fun decide(i: WifiRestorePolicy.Input) = WifiRestorePolicy.decide(i)
 
     @Test
-    fun nothingToDoWhenTheSettingIsOffOrWifiWasNotOurs() {
-        assertEquals(WifiRestorePolicy.Decision(WifiRestoreAction.NONE, done = true), decide(input(setting = false)))
+    fun nothingToDoWhenWifiWasNotOurs() {
+        // 0.3.46：WiFi 是被我们开热点顶掉的就要还回去，设置关着也一样（设置只管弹不弹提示）。
+        assertEquals(WifiRestorePolicy.Decision(WifiRestoreAction.CHECK_LATER, done = false), decide(input(setting = false)))
+        assertEquals(WifiRestorePolicy.Decision(WifiRestoreAction.ENABLE_WIFI, done = false), decide(input(setting = false, sdk = android9)))
+        // 设置关着、系统又只能靠车主自己开：最后一次复查也不弹提示，安静收尾。
+        assertEquals(WifiRestorePolicy.Decision(WifiRestoreAction.NONE, done = true), decide(input(setting = false, last = true)))
         // 开热点时车机 WiFi 本来就是关的（用户自己关的）：不替用户打开。
         assertEquals(WifiRestorePolicy.Decision(WifiRestoreAction.NONE, done = true), decide(input(takenDown = false)))
         assertEquals(WifiRestorePolicy.Decision(WifiRestoreAction.NONE, done = true), decide(input(takenDown = false, sdk = android9)))
