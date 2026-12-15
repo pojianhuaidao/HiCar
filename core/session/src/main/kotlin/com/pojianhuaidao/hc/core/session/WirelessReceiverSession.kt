@@ -155,6 +155,13 @@ class WirelessReceiverSession internal constructor(
      */
     private var untrustedReconnectSeen = false
 
+    /**
+     * 0.3.48：手机按旧记录免码回连被它以 errorCode=17 拒掉、车机侧那条旧记录已当场作废：
+     * 正在同一条连接上等手机重发 `has_pin=true` 握手改走输码重新配对。
+     * 置位后本会话不再把「要输码」当主动回连的终局（原来的行为是直接结束让用户重新扫码）。
+     */
+    private var stalePairingRepaired = false
+
     private var authAcceptDeadline: Long? = null
     private var authDeadline: Long? = null
     private var networkDeadline: Long? = null
@@ -279,6 +286,8 @@ class WirelessReceiverSession internal constructor(
                 close(controlListener, out)
                 authAcceptDeadline = null
                 authDeadline = nowMillis + config.timeouts.authMillis
+                // 一条新的认证连接就是一次新的机会：自愈标记只对「上一段连接上作废过旧记录」的那次重配有效。
+                stalePairingRepaired = false
                 auth = layers.auth(pinCode)
             }
         }
@@ -309,6 +318,8 @@ class WirelessReceiverSession internal constructor(
                 // 手机在认证子通道上先发认证握手，车机只应答。
                 authAcceptDeadline = null
                 authDeadline = nowMillis + config.timeouts.authMillis
+                // 新的一段认证连接：上次作废旧记录后的重配标记不跨连接延续。
+                stalePairingRepaired = false
                 auth = layers.auth(pinCode)
             }
         }
@@ -676,11 +687,16 @@ class WirelessReceiverSession internal constructor(
                 is HiCarAuthAction.Send -> write(authConn, a.bytes, out)
                 // 连接码早已和二维码一起显示，这里不再单独给。主动回连时没有二维码：要输码就结束，请用户重新扫码。
                 is HiCarAuthAction.HandshakeAnswered -> {
-                    if (reconnect != null && a.mode == AuthMode.PIN_PAIRING) {
+                    // 0.3.48 例外：这次要输码是「手机删了车机、车机侧旧记录已作废」之后的自愈重配（见 AwaitPinPairing），
+                    // 连接码已经亮在屏幕上，就在这条连接上直接走输码配对，别再让用户白跑一趟重新扫码。
+                    if (reconnect != null && a.mode == AuthMode.PIN_PAIRING && !stalePairingRepaired) {
                         finish(WirelessEndReason.ReconnectFailed("手机要求输码配对", needsPairing = true), nowMillis, out)
                         return
                     }
                     out.common(SessionEvent.AuthStarted(a.mode, a.peerAuthId))
+                    if (stalePairingRepaired && a.mode == AuthMode.PIN_PAIRING) {
+                        out.common(SessionEvent.ShowPinCode(pinCode))
+                    }
                 }
                 is HiCarAuthAction.Succeeded -> {
                     sessionKey = a.sessionKey.copyOf()
@@ -697,12 +713,27 @@ class WirelessReceiverSession internal constructor(
                 is HiCarAuthAction.AwaitPinPairing -> {
                     authDeadline = nowMillis + a.millis
                     untrustedReconnectSeen = untrustedReconnectSeen || a.untrustedReconnect
-                    diag(
-                        SessionLayer.AUTH,
-                        "本机没有这台手机的配对记录：等 ${a.millis / 1000} 秒，看它会不会在同一条连接上改走输码，" +
-                            "期间手机若断开就按未信任收尾（提示删旧记录重扫码）",
-                        out,
-                    )
+                    if (a.stalePairingRepaired) {
+                        // 0.3.48：这不只是「本机没记录」，而是手机按旧记录免码回连被自己以 17 拒掉之后的重配窗口。
+                        // 车机侧那条旧记录已经在认证层作废，手机接下来重发的 has_pin=true 握手要按正常输码配对接着走；
+                        // 主动回连这一个场景也照此处理，否则又会被「手机要求输码配对」结束掉、白等一趟。
+                        stalePairingRepaired = true
+                        diag(
+                            SessionLayer.AUTH,
+                            "手机按旧记录免码回连被拒（errorCode=17）：车机侧旧记录已作废，等 ${a.millis / 1000} 秒，" +
+                                "看它会不会在同一条连接上改走输码重新配对",
+                            out,
+                        )
+                        // 主动回连时界面本来没有连接码：把本次会话的连接码亮出来，用户才能在手机上把它输进去。
+                        out.common(SessionEvent.ShowPinCode(pinCode))
+                    } else {
+                        diag(
+                            SessionLayer.AUTH,
+                            "本机没有这台手机的配对记录：等 ${a.millis / 1000} 秒，看它会不会在同一条连接上改走输码，" +
+                                "期间手机若断开就按未信任收尾（提示删旧记录重扫码）",
+                            out,
+                        )
+                    }
                 }
                 is HiCarAuthAction.Failed -> finish(
                     // 手机在无信任免码回连之后只是关了认证子通道：同样按未信任收尾，

@@ -30,11 +30,13 @@ class HiCarAuthSessionTest {
         seed: String,
         pin: String? = Synthetic.PIN,
         info: (PhoneHandshake) -> Map<String, String> = { carInfo },
+        repairStalePairing: Boolean = false,
     ) = HiCarAuthSession(
         HiCarAuthConfig(Synthetic.SERVICE, Synthetic.CAR_ID, env["version"]!!.jsonPrimitive.content, pin),
-        KotlinAccessoryAuthenticator.factory(store, SequenceRandom(seed)),
+        KotlinAccessoryAuthenticator.factory(store, SequenceRandom(seed), dropStaleRecordOnReject = repairStalePairing),
         SecureRandom(),
         deviceInfo = info,
+        repairStalePairing = repairStalePairing,
     )
 
     private fun handshake(hasPin: Boolean, usb: Boolean = true, deviceId: String = Synthetic.PHONE_ID, extra: String = ""): String {
@@ -170,6 +172,62 @@ class HiCarAuthSessionTest {
         assertTrue(AuthFailure.Peer(HcError.VERIFY_PROOF_FAILED.code).isStalePairingRejected)
         assertFalse(AuthFailure.Peer(HcError.STATE_ERROR.code).isStalePairingRejected)
         assertFalse(AuthFailure.ConnectionClosed(incompleteMessage = false).isStalePairingRejected)
+    }
+
+    /**
+     * 0.3.48 自愈：手机把车机删了、车机还留着旧记录，免码回连被手机回 0x8080/errorCode=17 拒掉时，
+     * 不再当场判死（原来要用户重新扫码，等于白等一趟），而是把车机侧那条旧记录作废，
+     * 在同一条连接上等手机重发 has_pin=true 的握手改走输码配对。
+     */
+    @Test
+    fun peerProofRejectedDropsStaleRecordAndWaitsForPin() {
+        val store = pairedStore()
+        val s = session(store, Vectors.string(Vectors.scenario("sts"), "carSeed"), repairStalePairing = true)
+        val first = s.feed(bytes(handshake(false)))
+        assertEquals(AuthMode.TRUSTED_RECONNECT, assertIs<HiCarAuthAction.HandshakeAnswered>(first.last()).mode)
+        assertEquals(1, store.snapshot().peers.size)
+
+        val rejected = s.feed(bytes(phoneEnvelope(3, "{\"message\":32896,\"payload\":{\"errorCode\":17}}")))
+        // 不再直接失败：会话留着，处在「等手机改走输码」的窗口里。
+        assertEquals(emptyList(), rejected.filterIsInstance<HiCarAuthAction.Failed>())
+        assertFalse(s.isFinished)
+        val waiting = assertIs<HiCarAuthAction.AwaitPinPairing>(rejected.filterIsInstance<HiCarAuthAction.AwaitPinPairing>().single())
+        assertTrue(waiting.stalePairingRepaired, "自愈窗口必须带标记，否则上层会按主动回连要求输码结束连接")
+        // 车机侧旧记录真的删掉了（不是只标待重配），这正是原厂 HiCar 的表现。
+        assertEquals(0, store.snapshot().peers.size)
+
+        // 手机在同一连接上重发带 has_pin 的握手：按输码配对接着走，而不是被「重复握手」护栏拦住。
+        val anew = s.feed(bytes(handshake(true)))
+        val answered = assertIs<HiCarAuthAction.HandshakeAnswered>(anew.last())
+        assertEquals(AuthMode.PIN_PAIRING, answered.mode)
+        assertEquals(Synthetic.PIN, answered.pinCode)
+        assertFalse(s.isFinished)
+    }
+
+    /** 自愈窗口里跟 0x8080 同批到的残余认证数据要丢掉，不能把整条连接判成未信任。 */
+    @Test
+    fun residualHiChainInsideRepairWindowIsDropped() {
+        val store = pairedStore()
+        val s = session(store, Vectors.string(Vectors.scenario("sts"), "carSeed"), pin = null, repairStalePairing = true)
+        s.feed(bytes(handshake(false)))
+        s.feed(bytes(phoneEnvelope(3, "{\"message\":32896,\"payload\":{\"errorCode\":17}}")))
+        val residual = s.feed(bytes(phoneEnvelope(3, Vectors.phoneMessages("sts").first())))
+        assertEquals(emptyList(), residual.filterIsInstance<HiCarAuthAction.Failed>())
+        assertTrue(residual.any { it is HiCarAuthAction.Note && it.text.contains("残余认证数据") }, residual.toString())
+        assertFalse(s.isFinished)
+    }
+
+    /** 有线（默认关自愈）仍按原样收尾，改动只落在无线。 */
+    @Test
+    fun stalePairingRepairIsOffByDefault() {
+        val store = pairedStore()
+        val s = session(store, Vectors.string(Vectors.scenario("sts"), "carSeed"), pin = null)
+        s.feed(bytes(handshake(false)))
+        val rejected = s.feed(bytes(phoneEnvelope(3, "{\"message\":32896,\"payload\":{\"errorCode\":17}}")))
+        assertIs<AuthFailure.Peer>(rejected.filterIsInstance<HiCarAuthAction.Failed>().single().failure)
+        assertTrue(s.isFinished)
+        // 只标待重配，记录还在：老行为不变。
+        assertEquals(1, store.snapshot().peers.size)
     }
 
     @Test

@@ -60,6 +60,13 @@ class KotlinAccessoryAuthenticator(
     config: AccessoryAuthConfig,
     private val trustStore: TrustStore,
     private val random: SecureRandom,
+    /**
+     * 0.3.48：手机回 0x8080/errorCode=17（判定本机证明无效）时，是否当场把车机侧这台手机的旧记录删掉。
+     *
+     * 只在无线链路开启（那里的会话层会立刻在同一连接上等手机改走输码，删了才有意义）；
+     * 有线保持 false，仍按老行为只标待重配，避免把有线链路的行为一起改掉。
+     */
+    private val dropStaleRecordOnReject: Boolean = false,
 ) : AccessoryAuthenticator {
 
     private val serviceId = ServiceId.of(config.service)
@@ -228,6 +235,8 @@ class KotlinAccessoryAuthenticator(
             // 0.3.23：拒绝点把真机确认时间与信任库记录数一并带出去，便于自证
             val deniedVerifiedAt = runCatching { trustStore.pairingVerifiedAt(serviceId, peerId) }.getOrNull()
             val deniedRecords = runCatching { trustStore.peerRecordCount() }.getOrDefault(0)
+            // 0.3.48：车机侧这条旧记录有没有当场作废成功，随失败原因带给上层（会话层据此决定要不要在同一连接上等手机改走输码）。
+            var recordRemoved = false
             // 免码回连被手机拒了：手机那边的配对状态和本机的对不上（常见于一次配对认证成功、但会话没跑完，手机没存下密钥）。
             // 不删本机的记录（删了用户在车机上看不出发生过什么），改成标记「待重配」：
             // 这台手机下次按免码回连来时按未信任处理，界面直接给二维码 + 配对码，用户在手机上删掉旧记录再扫码即可。
@@ -242,10 +251,28 @@ class KotlinAccessoryAuthenticator(
                 // 诊断里只剩「已作废」，看不出这台确认过多长时间，手机侧修好后也没有恢复路径。
                 // 免码门禁由下面的 markReconnectPending 关（peerTrusted = 有记录 && 不在待重配），不作废不等于放行。
                 // 标不标得上都不改本次的错误上报：写盘失败就下次照旧被拒，不影响本轮。
-                pending = runCatching {
-                    trustStore.markReconnectPending(serviceId, peerId)
-                    true
-                }.getOrElse { false }
+                // 0.3.48：手机明确回了 17（它按 authId 验不过本机这份证明）时，原厂的做法是当场让车机侧这条
+                // 旧记录失效，于是手机删掉车机之后能立刻重新走验证码配对，不会被 0x8080 挡在门外。
+                // 这里照做：先真删这条记录（连同待重配标记、配对时间戳一起清），删不掉才退回「只标待重配」。
+                // 上面已经取过 recordWrittenAt / deniedVerifiedAt / deniedRecords，删除不影响拒绝点诊断。
+                recordRemoved = dropStaleRecordOnReject &&
+                    runCatching { trustStore.removePeer(serviceId, peerId) }.getOrDefault(false)
+                if (recordRemoved) {
+                    pending = false
+                    AuthDiagnostics.emit(
+                        "车机侧旧配对记录已作废（errorCode=$errorCode）：这台手机下次来按未配对处理，" +
+                            "手机删掉车机后可重新扫码/输码配对；剩余记录数=" +
+                            runCatching { trustStore.peerRecordCount() }.getOrDefault(-1),
+                    )
+                } else {
+                    pending = runCatching {
+                        trustStore.markReconnectPending(serviceId, peerId)
+                        true
+                    }.getOrElse { false }
+                    AuthDiagnostics.emit(
+                        "车机侧旧配对记录作废失败（errorCode=$errorCode）：退回只标待重配（待重配=$pending）",
+                    )
+                }
                 // 本次会话里攒下的待确认配对一并作废（PIN 刚写、还没被真机复验的那份）。内存清掉只是让本次不再报
                 // 「配对已写入」；盘上那条由 markReconnectPending 压住，下次 init 时按未信任处理，不会发 TRUSTED_RECONNECT。
                 pendingPairing = null
@@ -267,6 +294,8 @@ class KotlinAccessoryAuthenticator(
                         selfAuthId = String(identity.authId, Charsets.US_ASCII),
                         selfKeyFingerprint = LocalAuthId.fingerprint(identity.publicKey),
                         selfIdentityNew = identityNew,
+                        // 0.3.48：车机侧那条旧记录是否已当场作废（会话层据此在不结束连接的情况下等手机改走输码）。
+                        recordRemoved = recordRemoved,
                     ),
                 ),
             )
@@ -742,8 +771,14 @@ class KotlinAccessoryAuthenticator(
         )
 
         /** 用同一个信任库和随机源创建认证器的工厂。 */
-        fun factory(trustStore: TrustStore, random: SecureRandom): AccessoryAuthenticatorFactory =
-            AccessoryAuthenticatorFactory { config -> KotlinAccessoryAuthenticator(config, trustStore, random) }
+        fun factory(
+            trustStore: TrustStore,
+            random: SecureRandom,
+            dropStaleRecordOnReject: Boolean = false,
+        ): AccessoryAuthenticatorFactory =
+            AccessoryAuthenticatorFactory { config ->
+                KotlinAccessoryAuthenticator(config, trustStore, random, dropStaleRecordOnReject)
+            }
 
         /**
          * 预热：加载密码相关的类并生成曲线运算的预计算表（首次使用时才做，老车机上可能要几百毫秒）。

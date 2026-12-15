@@ -232,6 +232,14 @@ sealed class AuthFailure {
          * 否 → 身份早就落盘且此后没动过，被拒要往报文/手机侧记录查。
          */
         val selfIdentityNew: Boolean? = null,
+        /**
+         * 0.3.48：拒绝时本机是否已经把车机侧这条旧配对记录作废（真删掉）。
+         *
+         * 原厂 HiCar 的表现：手机删掉车机后，车机侧那条旧记录不再拦路，手机能立刻重新拿到验证码配对。
+         * true 表示本条记录已删除（含待重配标记与配对时间戳）；false / null 表示没删成（写盘失败等），
+         * 此时仍按旧做法只打「待重配」标记。
+         */
+        val recordRemoved: Boolean? = null,
     ) : AuthFailure() {
         override fun toString(): String {
             val extra = ArrayList<String>(8)
@@ -244,6 +252,7 @@ sealed class AuthFailure {
             selfAuthId?.let { extra += "本机authId=$it" }
             selfKeyFingerprint?.let { extra += "身份公钥指纹=$it" }
             selfIdentityNew?.let { extra += "本次新生身份=${if (it) "是" else "否"}" }
+            recordRemoved?.let { extra += "旧记录已作废=${if (it) "是" else "否"}" }
             return if (extra.isEmpty()) "Peer($errorCode)" else "Peer($errorCode, ${extra.joinToString(", ")})"
         }
     }

@@ -44,6 +44,14 @@ class HiCarAuthSession(
      * 默认 false 保持历史口径（C 向量与模拟手机桩都按它产出）；生产入口显式传 true。
      */
     private val stsRawProof: Boolean = false,
+    /**
+     * 0.3.48：手机按旧记录免码回连、却回了 `errorCode=17`（它那边已经把本机删了）时，是否自愈重配。
+     *
+     * 为 true 时不再当场判死：认证层已把车机侧那条旧记录作废，这里把会话恢复到「刚握手完、认证库还没建」，
+     * 等手机在同一条连接上重发 `has_pin=true` 的握手改走输码（见类注释里的重发握手），用户就能重新配对。
+     * 只在无线认证层开启；有线保持原状。
+     */
+    private val repairStalePairing: Boolean = false,
     /** 由握手内容决定回给手机的车机信息（例如车型、品牌、桌面能力），值都是字符串。 */
     private val deviceInfo: (PhoneHandshake) -> Map<String, String>,
 ) {
@@ -66,6 +74,21 @@ class HiCarAuthSession(
 
     /** 配置没给连接码时第一次生成的连接码：重发握手时沿用，免得屏幕上显示的码变了。 */
     private var generatedPin: String? = null
+
+    /**
+     * 0.3.48：本次连接上已经做过几次「旧记录作废 + 等手机改走输码」的自愈。
+     *
+     * 手机真把车机删了的情况下，作废一次就该重配成功；连着两次还回 17，说明不是记录问题，
+     * 再重置只会把连接拖成死循环，所以到 [MAX_STALE_REPAIRS] 就按原来的失败收尾。
+     */
+    private var staleRepairs = 0
+
+    /**
+     * 0.3.48：现在正处在「旧记录刚作废、认证器已拆、等手机重发 `has_pin=true` 握手」的窗口里。
+     *
+     * 窗口内若有跟 0x8080 同批到达的残余认证数据，按丢弃处理，不能走「未信任结束」把连接判死。
+     */
+    private var repairAwaitingHandshake = false
 
     var isFinished: Boolean = false
         private set
@@ -254,6 +277,8 @@ class HiCarAuthSession(
         authenticator = null
         mode = null
         untrustedReconnect = false
+        // 0.3.48：手机重发握手就到了，重配窗口结束，之后的认证数据按新建的认证器正常处理。
+        repairAwaitingHandshake = false
         val phone = PhoneHandshake(deviceId, hasPin, usbConnection, version, body)
         handshake = phone
         if (usbConnection != config.usbConnection) {
@@ -338,6 +363,11 @@ class HiCarAuthSession(
     private fun onHiChain(data: String): List<HiCarAuthAction> {
         val auth = authenticator
         if (auth == null) {
+            // 0.3.48：作废旧记录后的重配窗口里，手机可能还有几帧跟 0x8080 同批的残余认证数据没处理完。
+            // 这时认证器已经拆掉、正在等它重发 has_pin=true 的握手，不能因为这几帧就把整条连接判死。
+            if (repairAwaitingHandshake) {
+                return listOf(HiCarAuthAction.Note("重配窗口内收到残余认证数据，丢弃（等手机重发输码握手）"))
+            }
             // 应答帧已经在「无信任的免码回连握手」后发过了，手机按旧记录继续发认证数据。
             // 本机没有它的配对记录，认证库也没建（建了也过不了），这里按未信任明确结束，
             // 界面据此提示「在手机上删除这台车机，再重新扫码配对」。
@@ -377,16 +407,48 @@ class HiCarAuthSession(
                     actions += HiCarAuthAction.Succeeded(action.sessionKey, handshake!!.deviceId, mode!!, handshake!!.version)
                 }
                 is AccessoryAction.Failed -> {
-                    isFinished = true
                     val failure = action.failure
-                    if (failure is AuthFailure.Peer && mode == AuthMode.TRUSTED_RECONNECT) {
+                    // 0.3.48：手机按旧记录免码回连、明确回了 Peer(17)（errorCode=17，它那边已经把本机删了）
+                    // 时不再当场判死。原厂 HiCar 的差别就在这里：手机删掉车机后，车机侧那条旧记录不再拦路，
+                    // 手机立刻能重新拿到验证码配对。这里照做——认证层已把本机这条旧记录作废，把会话恢复到
+                    // 「刚握手完、认证库还没建」，等手机在同一条连接上重发 has_pin=true 的握手改走输码
+                    // （见类注释里的重发握手），用户删掉车机后照样能重新连上，而不是停在 0x8080 死循环。
+                    if (repairStalePairing && mode == AuthMode.TRUSTED_RECONNECT &&
+                        failure.isPeerProofRejected && staleRepairs < MAX_STALE_REPAIRS
+                    ) {
+                        staleRepairs++
+                        // 认证库整个丢掉：手机接下来那两遍握手要按新一次重新应答，认证器与握手计数都得归零，
+                        // 否则会被「重复握手」护栏拦住。握手本身（deviceId / version）留着，回给手机的车机信息不变。
+                        authenticator = null
+                        mode = null
+                        hiChainSeen = false
+                        handshakes = 0
+                        untrustedReconnect = true
+                        repairAwaitingHandshake = true
+                        val peer = failure as AuthFailure.Peer
                         actions += HiCarAuthAction.Note(
-                            "免码回连被手机拒绝（errorCode=${failure.errorCode}）：本机这台的记录保留并标记为待重配，" +
-                                "真机确认时间=" + (failure.verifiedAt ?: "无") +
-                                "，信任库记录数=" + (failure.recordCount ?: -1),
+                            "免码回连被手机拒绝（errorCode=${peer.errorCode}）：车机侧旧记录已作废" +
+                                "（作废结果=${peer.recordRemoved ?: false}），保留连接等手机改走输码重新配对" +
+                                "（第 $staleRepairs 次，上限 $MAX_STALE_REPAIRS）",
                         )
+                        // 与「手机按旧记录免码回连、本机没记录」同一个等待语义：给手机一个改走输码的窗口，
+                        // 窗口内没等到就按未信任收尾（界面提示重新扫码/输码）。
+                        actions += HiCarAuthAction.AwaitPinPairing(
+                            PIN_RETRY_MILLIS,
+                            untrustedReconnect = true,
+                            stalePairingRepaired = true,
+                        )
+                    } else {
+                        isFinished = true
+                        if (failure is AuthFailure.Peer && mode == AuthMode.TRUSTED_RECONNECT) {
+                            actions += HiCarAuthAction.Note(
+                                "免码回连被手机拒绝（errorCode=${failure.errorCode}）：本机这台的记录保留并标记为待重配，" +
+                                    "真机确认时间=" + (failure.verifiedAt ?: "无") +
+                                    "，信任库记录数=" + (failure.recordCount ?: -1),
+                            )
+                        }
+                        actions += HiCarAuthAction.Failed(failure)
                     }
-                    actions += HiCarAuthAction.Failed(failure)
                 }
             }
         }
@@ -480,6 +542,14 @@ class HiCarAuthSession(
 
         /** 无线首次配对时，等手机从免码回连改走输码的时长（用户要在这个时间里把连接码输进手机）。 */
         const val PIN_RETRY_MILLIS = 60_000L
+
+        /**
+         * 0.3.48：一条连接上最多做几次「旧记录作废、等手机改走输码」的自愈。
+         *
+         * 车机侧记录作废一次就该重配成功；连着回 17 说明不是记录问题（例如手机侧存的公钥对应另一把本机身份），
+         * 再重置只会把这条连接拖成死循环，到上限就按原来的失败收尾，让用户走重新扫码。
+         */
+        const val MAX_STALE_REPAIRS = 2
     }
 }
 
@@ -573,9 +643,19 @@ sealed class HiCarAuthAction {
      *
      * [untrustedReconnect] 为 true 表示应答帧已经回过（手机按旧记录免码回连、本机没有它的记录），
      * 上层可据此把「手机随后关了通道」也归到未信任，界面提示删旧记录重扫码。
+     *
+     * [stalePairingRepaired] 为 true 表示这次等待是「手机按旧记录免码回连被自己以 errorCode=17 拒掉、车机侧旧记录
+     * 已当场作废」之后的重配窗口（0.3.48）：手机接下来重发的 `has_pin=true` 握手是**同一次自愈流程**的一部分，
+     * 上层要按普通输码配对接着走，不能当「主动回连却要输码」结束掉。
      */
-    class AwaitPinPairing(val millis: Long, val untrustedReconnect: Boolean = false) : HiCarAuthAction() {
-        override fun toString(): String = "AwaitPinPairing(${millis}ms, untrustedReconnect=$untrustedReconnect)"
+    class AwaitPinPairing(
+        val millis: Long,
+        val untrustedReconnect: Boolean = false,
+        val stalePairingRepaired: Boolean = false,
+    ) : HiCarAuthAction() {
+        override fun toString(): String =
+            "AwaitPinPairing(${millis}ms, untrustedReconnect=$untrustedReconnect, " +
+                "stalePairingRepaired=$stalePairingRepaired)"
     }
 
     class Failed(val failure: AuthFailure) : HiCarAuthAction() {

@@ -97,9 +97,16 @@ internal class ProductionWirelessLayers(
     )
 
     override fun auth(pinCode: String): AuthLayer {
-        val factory = AccessoryAuthenticatorFactory { KotlinAccessoryAuthenticator(it, config.trustStore, config.random) }
+        val factory = AccessoryAuthenticatorFactory {
+            KotlinAccessoryAuthenticator(it, config.trustStore, config.random, dropStaleRecordOnReject = true)
+        }
         val info = config.authDeviceInfo()
-        val session = HiCarAuthSession(config.authConfig(pinCode), factory, config.random, stsRawProof = true) { info }
+        // 0.3.48：无线这一段开自愈——手机按旧记录免码回连却被手机以 errorCode=17 拒掉（它那边删了本机）时，
+        // 不在 0x8080 上结束连接：认证层已作废车机侧那条旧记录，会话层保留连接等手机改走输码重新配对，
+        // 与原厂「手机删掉车机后能立刻重新拿验证码连上」一致。有线（Layers.kt）保持原状。
+        val session = HiCarAuthSession(
+            config.authConfig(pinCode), factory, config.random, stsRawProof = true, repairStalePairing = true,
+        ) { info }
         return object : AuthLayer {
             override fun feed(data: ByteArray, offset: Int, length: Int) = session.feed(data, offset, length)
             override fun onConnectionClosed() = session.onConnectionClosed()
