@@ -99,8 +99,12 @@ class WirelessPreferences(context: Context) {
         }
         if (mode == WirelessRouteMode.HOTSPOT) {
             val problem = hotspotProblemDetail()
+            logWirelessVerdict(
+                direct = false,
+                hotspotName = null,
+                note = "手动选了车机热点，但读不到热点配置（$problem）",
+            )
             CarHotspotAutoReader.warmUp(appContext, force = true)
-            note = "手动选了车机热点，但读不到热点配置（" + problem + "）",
             return WirelessRoute.None("手动选了车机热点，但读不到热点配置：请先在车机上打开热点")
         }
         val wifiOn = runCatching { WifiStatus.read(appContext).wifiEnabled }.getOrDefault(false)
@@ -137,6 +141,8 @@ class WirelessPreferences(context: Context) {
         if (line == lastVerdictLine) return
         lastVerdictLine = line
         Log.i(HOTSPOT_TAG, line)
+    }
+
     /**
      * 0.3.49：手动选了车机热点却读不到配置时，把四路输入各自的状态压成一行写进诊断日志。
      *
@@ -159,9 +165,6 @@ class WirelessPreferences(context: Context) {
             "，本进程热点=" + yesNo(opened) +
             "，自动读取=" + autoFact +
             "，上次真读到的兜底=" + yesNo(CarHotspotAutoReader.usedLastGood())
-    }
-
-
     }
 
     private fun yesNo(value: Boolean) = if (value) "是" else "否"
