@@ -41,6 +41,7 @@ import com.pojianhuaidao.hc.core.session.WirelessEvent
 import com.pojianhuaidao.hc.core.session.WirelessReceiverConfig
 import com.pojianhuaidao.hc.core.session.WirelessReceiverSession
 import com.pojianhuaidao.hc.core.session.WirelessRunnerBridge
+import com.pojianhuaidao.hc.core.session.WirelessStep
 import com.pojianhuaidao.hc.diagnostics.HotspotSnapshot
 import com.pojianhuaidao.hc.input.MediaKeys
 import com.pojianhuaidao.hc.platform.bluetooth.BleBeacon
@@ -1622,9 +1623,29 @@ class WirelessController(
             }
             apply(WirelessSignal.Wireless(event))
             if (event is WirelessEvent.Ended) {
+                noteRouteOutcome(current, event.reason)
                 if (current.tearingDown) maybeFinish(current) else teardown(current)
             }
         }
+    }
+
+    /**
+     * 0.3.51：把这次走的哪条无线方式、结果如何记进设置，给「无线方式自动判定」下次用。
+     *
+     * 只记一种情况：走的是车机自带热点，且结束在「手机加入 WiFi」这一步。实车日志里这条路每次都是
+     * 「手机已经进了热点（系统报客户端数≥1）、却始终不连车机的数据端口」，同一天改走直连组立刻投屏；
+     * 记下来以后 AUTO 就先走直连组，别每次都先撞一遍不通的路。热点真投屏成功时由 [onSessionEvent] 撤掉记号。
+     */
+    private fun noteRouteOutcome(current: Attempt, reason: WirelessEndReason) {
+        if (current.carHotspot == null) return
+        val failed = reason as? WirelessEndReason.Failed ?: return
+        if (failed.step != WirelessStep.PHONE_JOIN) return
+        wirelessPrefs.recordHotspotJoinFailure()
+        Log.i(
+            TAG,
+            "[${current.id}] 热点模式卡在「手机进了热点但没连车机端口」（${failed.detail}）：" +
+                "已记下，下次无线方式自动判定改走直连组",
+        )
     }
 
     /** 广播的情况（调度线程上，ReconnectBeacon 回调）。 */
@@ -1658,6 +1679,11 @@ class WirelessController(
                 val searchingBesideHotspot = current.carHotspot != null && WifiStatus.clientSearching(app)
                 if (current.carHotspot != null) {
                     Log.i(TAG, "[${current.id}] 投屏开始：车机自己的 WiFi${if (searchingBesideHotspot) "开着、没连网络（会一直搜）" else "没在搜"}")
+                    // 0.3.51：热点这条路真投屏成功过，说明这台车机的热点其实能走通，撤掉自动判定的「热点不通」记号。
+                    if (wirelessPrefs.hotspotModeKnownBroken) {
+                        wirelessPrefs.clearHotspotJoinFailure()
+                        Log.i(TAG, "[${current.id}] 热点模式投屏成功：撤掉「热点不通」记号，自动判定恢复优先热点")
+                    }
                 }
                 if (current.directGroup || searchingBesideHotspot) scanPause?.sessionStarted(current.id)
                 current.phoneAddress?.let { address ->

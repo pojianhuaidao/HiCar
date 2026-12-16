@@ -91,6 +91,27 @@ class WirelessPreferences(context: Context) {
         }
         val hotspot = detectCarHotspot()
         if (hotspot != null) {
+            // 0.3.51：自动判定不再无脑优先车机热点。实车三天日志（12-13、12-14、12-16）里，热点这条路
+            // 每次都是「手机已进热点、始终不连车机端口」，同一天改走直连组立刻投屏；以前 AUTO 见到热点
+            // 就选它，等于每次都往不通的那条路上撞。上一次热点模式在这步失败过，就先走直连组。
+            if (mode == WirelessRouteMode.AUTO && hotspotModeKnownBroken) {
+                // 改走直连组要车机 WiFi 网卡建组；热点开着时 WiFi 常被关着，这时只能如实提示，不能硬连。
+                val wifiOn = runCatching { WifiStatus.read(appContext).wifiEnabled }.getOrDefault(false)
+                if (wifiOn) {
+                    logWirelessVerdict(
+                        direct = true,
+                        hotspotName = hotspot.networkName,
+                        note = "上次热点模式卡在手机没连车机端口，这次自动改走直连组",
+                    )
+                    return WirelessRoute.Direct("车机热点上次没连通（手机进了热点但不连车机端口），这次自动改走直连组")
+                }
+                logWirelessVerdict(
+                    direct = false,
+                    hotspotName = hotspot.networkName,
+                    note = "上次热点模式卡在手机没连车机端口，但车机 WiFi 关着，建不了直连组",
+                )
+                return WirelessRoute.None("车机热点这条路手机连不上车机端口；改走直连组要先把车机的 WiFi 打开（热点开着也能开 WiFi）")
+            }
             logWirelessVerdict(
                 direct = false,
                 hotspotName = hotspot.networkName,
@@ -321,6 +342,32 @@ class WirelessPreferences(context: Context) {
     }
 
 
+    /**
+     * 自动判定用的「热点这条路不通」记号（毫秒时间戳，0 = 没有）。
+     *
+     * 只在一种情况下记：走的是车机自带热点、结束原因是「手机加入 WiFi」这一步失败——也就是手机已经进了热点、
+     * 却始终没连车机的数据端口（2026-12 三天实车日志全是这个形态）。同一天改走直连组能立刻投屏，
+     * 说明这条路在本车固件上走不通，AUTO 不该每次都先撞一遍。
+     */
+    var hotspotJoinFailureAt: Long
+        get() = prefs.getLong(KEY_HOTSPOT_JOIN_FAILED_AT, 0L)
+        private set(value) = prefs.edit {
+            if (value <= 0L) remove(KEY_HOTSPOT_JOIN_FAILED_AT) else putLong(KEY_HOTSPOT_JOIN_FAILED_AT, value)
+        }
+
+    /** 自动判定要不要因为上一次热点模式没连上而改走直连组。手动选的热点模式不受影响。 */
+    val hotspotModeKnownBroken: Boolean get() = hotspotJoinFailureAt > 0L
+
+    /** 热点模式卡在「手机没连车机端口」：记下时间，AUTO 下次改走直连组。 */
+    fun recordHotspotJoinFailure(nowMillis: Long = System.currentTimeMillis()) {
+        hotspotJoinFailureAt = nowMillis
+    }
+
+    /** 热点模式真投屏成功过：清掉记号，恢复「读得到热点就用热点」。 */
+    fun clearHotspotJoinFailure() {
+        hotspotJoinFailureAt = 0L
+    }
+
     /** 用无线连成功过（投屏开始过）的手机的蓝牙地址（大写），最近连成功的在最后。「自动连接手机」只拨这些手机。 */
     val knownPhoneList: List<String>
         get() = prefs.getString(KEY_KNOWN_PHONES, null)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
@@ -429,6 +476,10 @@ class WirelessPreferences(context: Context) {
         private const val KEY_CAR_HOTSPOT_REBUILD = "car_hotspot_rebuild"
         private const val KEY_CONNECT_ON_BLUETOOTH = "connect_on_bluetooth"
         private const val KEY_AUTO_RECONNECT = "auto_reconnect"
+
+        /** 自动判定用的「热点模式卡在手机没连车机端口」记号（时间戳，0 或没有 = 没发生过）。 */
+        private const val KEY_HOTSPOT_JOIN_FAILED_AT = "hotspot_join_failed_at"
+
         private const val KEY_KNOWN_PHONES = "known_phones"
 
         /** 「连成功过的手机」最多记几台。 */

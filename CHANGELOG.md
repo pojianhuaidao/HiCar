@@ -1,3 +1,21 @@
+## 0.3.51（热点模式走不通就自动改走直连组）
+- 修复（无线方式自动判定每次都先撞同一条不通的路）：
+  - 现场日志（`hicar-diagnostics-20261216-203956.txt`）里，晚间的连接全部走车机自带热点：认证过了、连接串发了、
+    端口在听、手机也确实进了热点（系统报 1 个客户端），但手机始终不连车机的数据端口，卡在
+    `WAITING_PHONE_JOIN` 直到蓝牙通道被手机关掉、用户手动停止；同一天中午改走直连组（`DIRECT-us-HiCar`）
+    则一路到 `VideoNegotiated` / `VideoStarted`。也就是说这台车机的热点这条路长期不通，而 `AUTO` 见到热点就选它。
+  - `WirelessPreferences` 新增持久化记号 `hotspot_join_failure_at`：只在「走车机热点 + 结束在
+    `WirelessStep.PHONE_JOIN`」时写入（`recordHotspotJoinFailure()`），热点模式真投屏成功时清除
+    （`clearHotspotJoinFailure()`）。
+  - `resolveRoute()` 在 `AUTO` 下若已有该记号，直接跳过热点走 `WirelessRoute.Direct`，日志说明
+    「上次热点模式卡在手机没连车机端口，这次自动改走直连组」；手动选 `HOTSPOT` 不受影响，仍按用户意愿走热点。
+  - 车机 WiFi 关着时（热点开着时常见）无法建直连组，此时不再硬连，返回 `None` 并提示
+    「改走直连组要先把车机的 WiFi 打开（热点开着也能开 WiFi）」。
+  - `WirelessController` 在会话结束事件里调 `noteRouteOutcome()` 落记号，在 `VideoStarted` 时若本次走的是车机热点
+    则撤掉记号，日志写明「热点模式投屏成功：撤掉「热点不通」记号」。
+- 未动：投屏编码与播放链路、PIN 配对握手报文格式、热点/直连组的建立流程、0.3.48 的配对记录自愈逻辑，一行未改。
+- 版本号升到 0.3.51（351）。
+
 ## 0.3.50（远程调试指引 + ADB 失败分因 + 蓝牙关闭误报）
 - 修复（车机一关蓝牙，日志就报「蓝牙控制通道失败」，其实只是服务下线）：
   - `RfcommServer.accept()` 的 `IOException` 分支不再一律 `onListenFailed("等连接时出错…")`。车机把蓝牙关掉时，
