@@ -105,7 +105,15 @@ class RfcommServer(
         val client = try {
             opened.accept()
         } catch (e: IOException) {
-            if (!isListenerClosed()) events.onListenFailed("等连接时出错：${describe(e)}")
+            if (!isListenerClosed()) {
+                // 车机一关蓝牙（日志里的 onBluetoothServiceDown），卡在 accept 的线程会立刻抛。
+                // 0.3.50 前这里一律报「等连接时出错」，上层就显示成「蓝牙控制通道失败」——是误报。
+                when {
+                    isBluetoothOff() -> events.onListenFailed("蓝牙已关闭，不再等连接")
+                    isPeerClosedError(e.message) -> events.onClosed()
+                    else -> events.onListenFailed("等连接时出错：${describe(e)}")
+                }
+            }
             return
         }
         val accepted = synchronized(lock) {
@@ -121,6 +129,14 @@ class RfcommServer(
         daemon("$threadName-write") { writeLoop(client) }
         if (!isConnectionClosed()) events.onAccepted(address)
         readLoop(client)
+    }
+
+    /** 蓝牙是不是被关了（适配器没开、或系统把蓝牙服务停了）。读不到状态时按没关处理。 */
+    @SuppressLint("MissingPermission")
+    private fun isBluetoothOff(): Boolean = try {
+        adapter.state != BluetoothAdapter.STATE_ON
+    } catch (e: RuntimeException) {
+        false
     }
 
     private fun readLoop(client: BluetoothSocket) {

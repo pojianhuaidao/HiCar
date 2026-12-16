@@ -43,6 +43,19 @@ internal class ShellHotspotProbe(
         }
     }
 
+    /**
+     * 上一次读热点失败的原因（[AdbSwitchResult]），界面和诊断文件直接拿它说话。
+     * 0.3.50：以前只回 null，界面只能说「没开或没授权」；这里把端口没开 / 钥匙被拒 / 没点授权分开。
+     */
+    @Volatile
+    private var lastReason: AdbSwitchResult? = null
+
+    /** 上一次读热点为什么失败；读到过热点时为 null。 */
+    fun lastFailureReason(): AdbSwitchResult? = lastReason
+
+    /** 0.3.50：把上次失败原因翻译成给车主看的一句话（不带枚举名），界面直接用。 */
+    override fun failureHint(): String? = lastReason?.accessAdvice(brief = true)
+
     private val lock = Any()
     private var latest: ShellHotspot? = null
     private var latestAt = 0L
@@ -116,13 +129,20 @@ internal class ShellHotspotProbe(
     /** 真正跑一次小程序。[ask] 为真时允许车机弹「允许调试吗」，并且会一直等到车主点完或超时。 */
     private fun probe(ask: Boolean): ShellHotspot? {
         val command = helper.line(app.applicationInfo.sourceDir, HotspotInfoMain.READ)
-        val output = shell.output(command, ask) ?: return cached()
+        val output = shell.output(command, ask)
+        if (output == null) {
+            val reason = shell.lastFailure ?: AdbSwitchResult.FAILED
+            lastReason = reason
+            Log.i(TAG, "读热点失败（${reason.name}）：${reason.accessAdvice()}")
+            return cached()
+        }
         val line = output.lineSequence().map { it.trim() }.firstOrNull { it.startsWith(HotspotInfoMain.HEADER + "|") }
         if (line == null) {
             Log.i(TAG, "小程序没给出热点信息（输出 ${output.length} 字节）")
             return cached()
         }
         val parts = line.split('|')
+        lastReason = null
         if (parts.getOrNull(1) != "OK") {
             Log.i(TAG, "小程序没读到热点信息：${parts.getOrNull(1) ?: "?"}")
             return cached()

@@ -96,6 +96,14 @@ interface ShellHotspotSource {
      * 车主点了「拒绝」也算一次结果，返回 null，由实现方记下来别反复弹。
      */
     fun readAskingApproval(): ShellHotspot? = read()
+
+    /**
+     * 上一次读热点失败的原因，人话版（0.3.50 起）。
+     *
+     * 读不到热点时界面直接拿它说话：是 5555 端口没通（车机重启后「远程调试」被固件关掉）、还是钥匙没被认可、
+     * 还是车机只收 TLS。为 null 表示上次没失败、或实现方不上报。
+     */
+    fun failureHint(): String? = null
 }
 
 /** 进程内唯一的 shell 读取来源，由 `HiCarApp` 在启动时装上。 */
@@ -105,4 +113,7 @@ object ShellHotspotHolder {
 
     /** 不阻塞地取最近一次结果；没装来源就是 null。 */
     fun cached(): ShellHotspot? = source?.cached()
+
+    /** 上一次读热点失败的原因（人话版）；没失败过为 null。 */
+    fun failureHint(): String? = source?.failureHint()
 }

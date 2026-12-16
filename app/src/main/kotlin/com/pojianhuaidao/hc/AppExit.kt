@@ -30,7 +30,8 @@ internal object AppExit {
     fun describe(result: AdbSwitchResult): String = when (result) {
         AdbSwitchResult.DONE -> "车机热点已重新打开"
         AdbSwitchResult.ALREADY_ON -> "车机热点本来就开着，没动它"
-        AdbSwitchResult.ADB_OFF -> "车机本机的网络 ADB 没开"
+        AdbSwitchResult.ADB_OFF -> "车机本机的网络 ADB 没开（车机重启后会关掉「远程调试」）"
+        AdbSwitchResult.HANDSHAKE_REJECTED -> "车机不认这把调试钥匙（握手被拒）"
         AdbSwitchResult.NOT_APPROVED -> "车机没授权本应用调试"
         AdbSwitchResult.TLS_ONLY -> "车机只接受加密的无线调试"
         AdbSwitchResult.UNSUPPORTED -> "这台车机的系统没有打开热点的接口"

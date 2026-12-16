@@ -20,7 +20,23 @@ import java.security.KeyPair
 internal class LocalAdbShell(private val context: Context, private val tag: String) {
     private val app = context.applicationContext
 
+    /**
+     * 上一次 [output] 返回 null 的原因，只给上层拼提示用；成功时清空。
+     *
+     * 0.3.50：以前不管哪种失败都只回 null，上层只能猜「没开 / 没授权」二选一，车主看不出该去动哪个开关。
+     */
+    @Volatile
+    var lastFailure: AdbSwitchResult? = null
+        private set
+
+    /** 记下失败原因并返回 null。 */
+    private fun fail(reason: AdbSwitchResult): String? {
+        lastFailure = reason
+        return null
+    }
+
     fun output(command: String, ask: Boolean): String? {
+        lastFailure = null
         val keys = try {
             localAdbKeys(app)
         } catch (e: GeneralSecurityException) {
@@ -34,7 +50,7 @@ internal class LocalAdbShell(private val context: Context, private val tag: Stri
             val socket = open()
             if (socket == null) {
                 Log.i(tag, "车机本机的网络 ADB 没开（127.0.0.1:$PORT 连不上）")
-                return null
+                return fail(AdbSwitchResult.ADB_OFF)
             }
             return socket.use { runOn(it, keys, command, mayAsk = false, handshakeMillis = HANDSHAKE_TIMEOUT_MS) }
         }
@@ -44,7 +60,9 @@ internal class LocalAdbShell(private val context: Context, private val tag: Stri
             // 0.3.38：这里是「车主说车机上根本没弹允许调试」的第一现场。以前直接 return null，
             // 日志里只看到上层一句「没读到」，看不出是连不上 5555 还是握手被拒。
             Log.i(tag, "本机 $LOCALHOST:$PORT 连不上（$lastConnectError），弹不出「允许调试吗」")
-            return null
+            // 0.3.50：车机重启后「远程调试」会被固件关掉，这是最常见的读不到原因，直接落到日志里。
+            Log.i(tag, "车机重启后「远程调试」会被关掉，要回开发者选项重新打开")
+            return fail(AdbSwitchResult.ADB_OFF)
         }
         try {
             val first = runOn(prompt, keys, command, mayAsk = true, handshakeMillis = OFFER_WAIT_MS)
@@ -59,7 +77,7 @@ internal class LocalAdbShell(private val context: Context, private val tag: Stri
                     Thread.sleep(APPROVAL_POLL_MS)
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
-                    return null
+                    return fail(AdbSwitchResult.FAILED)
                 }
                 val result = once(keys, command)
                 if (result != null) {
@@ -68,7 +86,15 @@ internal class LocalAdbShell(private val context: Context, private val tag: Stri
                 }
             }
             Log.i(tag, "等了 ${APPROVAL_TIMEOUT_MS / 1000} 秒没等到授权（每 ${APPROVAL_POLL_MS / 1000} 秒重连一次，最后一次：$lastConnectError）")
-            return null
+            // 0.3.50：轮询期间若拿到的是「握手被拒」或「只收 TLS」，那是比「没点允许」更具体的原因，不能被盖掉。
+            val precise = lastFailure
+            return fail(
+                if (precise == AdbSwitchResult.HANDSHAKE_REJECTED || precise == AdbSwitchResult.TLS_ONLY) {
+                    precise
+                } else {
+                    AdbSwitchResult.NOT_APPROVED
+                }
+            )
         } finally {
             prompt.close()
         }
@@ -110,21 +136,21 @@ internal class LocalAdbShell(private val context: Context, private val tag: Stri
                 }
                 AdbClient.Access.NOT_APPROVED -> {
                     Log.i(tag, "车机还没授权这个应用调试")
-                    null
+                    fail(AdbSwitchResult.NOT_APPROVED)
                 }
                 AdbClient.Access.TLS_ONLY -> {
                     Log.i(tag, "车机只接受无线调试（TLS），这条路走不通")
-                    null
+                    fail(AdbSwitchResult.TLS_ONLY)
                 }
                 // 0.3.38：以前这里是静默 null，日志里看不出握手是怎么失败的。
                 AdbClient.Access.FAILED -> {
                     Log.i(tag, "车机 ADB 握手没通过（钥匙没被接受，也没弹授权框）")
-                    null
+                    fail(AdbSwitchResult.HANDSHAKE_REJECTED)
                 }
             }
         } catch (e: IOException) {
             Log.w(tag, "车机 ADB 跑命令出错：${e.javaClass.simpleName}")
-            null
+            fail(AdbSwitchResult.FAILED)
         }
 
     private companion object {

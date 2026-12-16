@@ -6,6 +6,7 @@ import com.pojianhuaidao.hc.platform.log.Log
 import com.pojianhuaidao.hc.platform.wifi.CarHotspotSettings
 import com.pojianhuaidao.hc.platform.wifi.DirectGroupRules
 import com.pojianhuaidao.hc.platform.wifi.LocalHotspotOwner
+import com.pojianhuaidao.hc.platform.wifi.ShellHotspotHolder
 import com.pojianhuaidao.hc.platform.wifi.LocalHotspotRules
 import com.pojianhuaidao.hc.platform.wifi.WifiBand
 import com.pojianhuaidao.hc.platform.wifi.WifiStatus
@@ -105,7 +106,14 @@ class WirelessPreferences(context: Context) {
                 note = "手动选了车机热点，但读不到热点配置（$problem）",
             )
             CarHotspotAutoReader.warmUp(appContext, force = true)
-            return WirelessRoute.None("手动选了车机热点，但读不到热点配置：请先在车机上打开热点")
+            // 0.3.50：以前不管什么原因都只说「请先在车机上打开热点」，车机重启后「远程调试」被固件关掉也一样——
+            // 车主照着开热点也没用。读热点走的是本机 5555，这里按真实原因说人话。
+            val hint = ShellHotspotHolder.failureHint()
+            return if (hint != null) {
+                WirelessRoute.None("手动选了车机热点，但读不到热点配置：$hint")
+            } else {
+                WirelessRoute.None("手动选了车机热点，但读不到热点配置：请先在车机上打开热点")
+            }
         }
         val wifiOn = runCatching { WifiStatus.read(appContext).wifiEnabled }.getOrDefault(false)
         return if (wifiOn) {
@@ -159,11 +167,13 @@ class WirelessPreferences(context: Context) {
             else -> "可用（" + auto.source.label + "）"
         }
         val wifi = runCatching { WifiStatus.read(appContext).wifiEnabled }.getOrDefault(false)
+        val adbFact = ShellHotspotHolder.failureHint() ?: "上次没失败"
         return "车机WiFi=" + yesNo(wifi) +
             "，手填名称=" + yesNo(carHotspotName.isNotEmpty()) +
             "，手填口令=" + yesNo(carHotspotPassword.isNotEmpty()) +
             "，本进程热点=" + yesNo(opened) +
             "，自动读取=" + autoFact +
+            "，网络ADB=" + adbFact +
             "，上次真读到的兜底=" + yesNo(CarHotspotAutoReader.usedLastGood())
     }
 

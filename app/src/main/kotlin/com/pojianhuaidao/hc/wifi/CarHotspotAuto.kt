@@ -190,7 +190,8 @@ class CarHotspotAuto(
 /** 自动打开车机热点没成功时给车主看的原因；打开了、本来就开着时为 null。 */
 fun AdbSwitchResult.hotspotOpenFailure(): String? = when (this) {
     AdbSwitchResult.DONE, AdbSwitchResult.READY, AdbSwitchResult.ALREADY_ON -> null
-    AdbSwitchResult.ADB_OFF -> "车机的网络 ADB 没打开"
+    AdbSwitchResult.ADB_OFF -> "车机本机 5555 连不上（车机重启后「远程调试」会被关掉）"
+    AdbSwitchResult.HANDSHAKE_REJECTED -> "车机不认这把调试钥匙（握手被拒）"
     AdbSwitchResult.NOT_APPROVED -> "车机没有授权 HiCar 调试"
     AdbSwitchResult.TLS_ONLY -> "车机只支持加密的无线调试"
     AdbSwitchResult.UNSUPPORTED -> "车机系统不支持"

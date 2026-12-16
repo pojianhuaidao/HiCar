@@ -36,6 +36,7 @@ internal fun CarHotspotAutoSetting() {
             null -> null
             AdbSwitchResult.DONE, AdbSwitchResult.READY, AdbSwitchResult.ALREADY_ON -> R.string.settings_car_hotspot_auto_ready
             AdbSwitchResult.ADB_OFF -> R.string.settings_adb_adb_off
+            AdbSwitchResult.HANDSHAKE_REJECTED -> R.string.settings_adb_handshake_rejected
             AdbSwitchResult.NOT_APPROVED -> R.string.settings_adb_not_approved
             AdbSwitchResult.TLS_ONLY -> R.string.settings_adb_tls_only
             AdbSwitchResult.UNSUPPORTED -> R.string.settings_car_hotspot_auto_unsupported

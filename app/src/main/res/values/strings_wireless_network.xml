@@ -68,7 +68,8 @@
     <string name="settings_scan_pause_paused">投屏中，已暂停车机搜 WiFi。</string>
     <string name="settings_scan_pause_restoring">正在恢复车机搜 WiFi……</string>
     <string name="settings_scan_pause_ready">检查通过：下次投屏时会暂停车机搜 WiFi。</string>
-    <string name="settings_adb_adb_off">连不上车机的网络 ADB：请先在车机的开发者选项里打开网络 ADB（端口 5555），再关掉、打开这个开关重新检查。</string>
+    <string name="settings_adb_adb_off">连不上车机本机的 5555 端口：车机重启后「远程调试」会被固件关掉，请回开发者选项把「远程调试」和「USB 调试」重新打开（无线调试不行），再关掉、打开这个开关重新检查。</string>
+    <string name="settings_adb_handshake_rejected">端口是通的，但车机不认这把调试密钥：请到车机的开发者选项里清掉已授权的调试密钥（撤销 USB 调试授权），再关掉、打开这个开关，重新授权一次。</string>
     <string name="settings_adb_not_approved">车机没有授权：关掉、再打开这个开关，在车机弹出的框里勾选「一律允许」再点「允许」。</string>
     <string name="settings_adb_tls_only">这台车机只支持加密的「无线调试」，这个功能用不了。</string>
     <string name="settings_scan_pause_unsupported">这台车机的系统不支持，这个功能用不了。</string>

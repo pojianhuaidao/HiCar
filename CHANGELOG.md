@@ -1,3 +1,28 @@
+## 0.3.50（远程调试指引 + ADB 失败分因 + 蓝牙关闭误报）
+- 修复（车机一关蓝牙，日志就报「蓝牙控制通道失败」，其实只是服务下线）：
+  - `RfcommServer.accept()` 的 `IOException` 分支不再一律 `onListenFailed("等连接时出错…")`。车机把蓝牙关掉时，
+    卡在 `accept()` 的线程必抛异常（常见文案 `read ret: -1` / `socket might closed`），0.3.49 只修了读循环，
+    这条监听路径仍会把「正常下线」报成通道故障，界面上变成一次假的连接失败。
+  - 新增 `isBluetoothOff()`（读 `BluetoothAdapter.STATE_ON`，读不到按没关处理）：蓝牙已关时走
+    `onListenFailed("蓝牙已关闭，不再等连接")`；命中 `isPeerClosedError()` 时按 `onClosed()` 收尾；只有真异常才走
+    `onListenFailed(...)`。0.3.49 的 `readLoop` 修复继续有效，未改动。
+- 修复（读不到热点时只说「没开或没授权」，车主不知道该动哪个开关）：
+  - `AdbSwitchResult` 新增 `HANDSHAKE_REJECTED`：端口通、车机却拒了这把调试钥匙，与「端口不通」「还没点允许」分明。
+  - 新增 `AdbSwitchResult.accessAdvice(brief)`：把每种失败翻成一句该动哪个开关的话（长版进日志/诊断，短版进界面）。
+  - `LocalAdbShell` 增加 `lastFailure` 与 `fail(reason)`：端口连不上记 `ADB_OFF`、车机未授权记 `NOT_APPROVED`、
+    只收 TLS 记 `TLS_ONLY`、握手被拒记 `HANDSHAKE_REJECTED`、命令异常记 `FAILED`。授权轮询超时时若期间拿到的是
+    「握手被拒 / 只收 TLS」，保留这个更具体的原因，不再被统一盖成「没点允许」。
+  - `ShellHotspotProbe` 增加 `lastReason` / `lastFailureReason()` / `failureHint()`，失败日志改为
+    `读热点失败（原因）：建议`；`ShellHotspotSource` 增默认方法 `failureHint()`，`ShellHotspotHolder` 透出给上层。
+- 修复（车机重启后远程调试被固件关掉，界面上看不出来）：
+  - `WirelessPreferences` 判定「手动选了车机热点但读不到配置」时改用 `ShellHotspotHolder.failureHint()` 说话，
+    不再一律「请先在车机上打开热点」；`hotspotProblemDetail()` 增加「网络ADB=」一项进诊断日志。
+  - 文案同步：`settings_adb_adb_off` 改为「连不上车机本机 5555：车机重启后「远程调试」会被固件关掉，回开发者选项
+    重新打开」；新增 `settings_adb_handshake_rejected`；`AppExit.describe()`、`CarHotspotAuto.hotspotOpenFailure()`、
+    `CarHotspotAutoSettingsSection`、`ScanPauseSettingsSection` 补齐新分支文案。
+- 未动：投屏编码与播放链路、PIN 配对握手报文格式、无线连接流程、0.3.48 的配对记录自愈逻辑，一行未改。
+- 版本号升到 0.3.50（350）。
+
 ## 0.3.49（残留问题收口 + 诊断可取证）
 - 修复（蓝牙控制通道被误判成故障，日志里那条 `read failed, socket might closed or timeout, read ret: -1`）：
   - 新增 `BluetoothReadErrors.kt`：`isPeerClosedError()` 统一识别「读返回 -1」的四类文案（`read return: -1`、`read ret: -1`、`socket might closed`、`bt socket closed`）。安卓 12 起同一件事的异常文案换了，旧判断只认第一种，于是把手机正常断开报成了通道读失败。

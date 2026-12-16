@@ -17,6 +17,9 @@ enum class AdbSwitchResult {
     /** 车机本机的网络 ADB 没开（端口连不上）。 */
     ADB_OFF,
 
+    /** 端口通了，但车机不认这把调试钥匙（握手被拒，而且没弹授权框）。 */
+    HANDSHAKE_REJECTED,
+
     /** 车机没授权这个应用调试（没点允许）。 */
     NOT_APPROVED,
 
@@ -76,4 +79,37 @@ interface AdbWorker {
 
     /** [delayMillis] 后跑；返回取消用的函数。 */
     fun schedule(delayMillis: Long, task: () -> Unit): () -> Unit
+}
+
+/**
+ * 0.3.50：ADB 这条路失败时，车主到底该动哪个开关。
+ *
+ * 以前所有失败都只报「没开或没授权」，车主只能猜。实测现场最多的是「车机重启后远程调试被固件关掉」，
+ * 其次是「钥匙被拒」，真正「没点允许」反而少；三者做法完全不同，必须分开说。
+ */
+fun AdbSwitchResult.accessAdvice(brief: Boolean = false): String = when (this) {
+    AdbSwitchResult.ADB_OFF -> if (brief) {
+        "车机重启后「远程调试」会被关掉，回开发者选项重新打开"
+    } else {
+        "车机本机 5555 端口连不上：车机重启后「远程调试」会被固件关掉，回开发者选项把「远程调试」和「USB 调试」重新打开（无线调试不行，它要求车机先连 WiFi，还会把 5555 变成只收加密连接）"
+    }
+    AdbSwitchResult.HANDSHAKE_REJECTED -> if (brief) {
+        "车机不认这把调试钥匙，去开发者选项清掉已授权密钥后重试"
+    } else {
+        "端口是通的，但车机不认这把调试钥匙：去开发者选项清掉已授权的调试密钥，再点一次「读取热点」重新授权"
+    }
+    AdbSwitchResult.NOT_APPROVED -> if (brief) {
+        "车机没授权：再点一次「读取热点」，并在车机上点允许"
+    } else {
+        "端口是通的，只差授权：车机上会弹「允许调试吗」，勾「始终允许」后点允许，再点「读取热点」"
+    }
+    AdbSwitchResult.TLS_ONLY -> if (brief) {
+        "车机只收加密的无线调试，改用车机热点手填名称口令"
+    } else {
+        "车机只接受加密的无线调试，普通 shell 通不了：改用「车机自带热点」并手填名称口令"
+    }
+    AdbSwitchResult.UNSUPPORTED -> "车机系统里没有这个接口"
+    AdbSwitchResult.DENIED -> "车机系统不让 shell 身份调用"
+    AdbSwitchResult.FAILED -> "端口通但握手或命令没走完（超时或输出不对），具体看上一行日志"
+    else -> ""
 }
