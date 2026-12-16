@@ -98,7 +98,9 @@ class WirelessPreferences(context: Context) {
             return WirelessRoute.Hotspot(hotspot, "车机热点已开，复用它的名称和密码")
         }
         if (mode == WirelessRouteMode.HOTSPOT) {
-            logWirelessVerdict(direct = false, hotspotName = null, note = "手动选了车机热点，但读不到热点配置")
+            val problem = hotspotProblemDetail()
+            CarHotspotAutoReader.warmUp(appContext, force = true)
+            note = "手动选了车机热点，但读不到热点配置（" + problem + "）",
             return WirelessRoute.None("手动选了车机热点，但读不到热点配置：请先在车机上打开热点")
         }
         val wifiOn = runCatching { WifiStatus.read(appContext).wifiEnabled }.getOrDefault(false)
@@ -135,6 +137,31 @@ class WirelessPreferences(context: Context) {
         if (line == lastVerdictLine) return
         lastVerdictLine = line
         Log.i(HOTSPOT_TAG, line)
+    /**
+     * 0.3.49：手动选了车机热点却读不到配置时，把四路输入各自的状态压成一行写进诊断日志。
+     *
+     * 现场最怕的是「热点明明开着、App 只说读不到」：车主导出的诊断文件里没有能对上的证据，只能再连一次车机复现。
+     * 这里把车机 WiFi 开关、手填是否齐、本进程自己开的热点、自动读取缓存来源、上次真读到的兜底值一次写清楚。
+     */
+    private fun hotspotProblemDetail(): String {
+        val opened = runCatching { openedHotspotSettings() != null }.getOrDefault(false)
+        val auto = CarHotspotAutoReader.cached()
+        val autoFact = when {
+            auto == null -> "无"
+            !auto.confident -> "不可信（" + auto.source.label + "）"
+            auto.networkName.isEmpty() -> "名称空（" + auto.source.label + "）"
+            else -> "可用（" + auto.source.label + "）"
+        }
+        val wifi = runCatching { WifiStatus.read(appContext).wifiEnabled }.getOrDefault(false)
+        return "车机WiFi=" + yesNo(wifi) +
+            "，手填名称=" + yesNo(carHotspotName.isNotEmpty()) +
+            "，手填口令=" + yesNo(carHotspotPassword.isNotEmpty()) +
+            "，本进程热点=" + yesNo(opened) +
+            "，自动读取=" + autoFact +
+            "，上次真读到的兜底=" + yesNo(CarHotspotAutoReader.usedLastGood())
+    }
+
+
     }
 
     private fun yesNo(value: Boolean) = if (value) "是" else "否"

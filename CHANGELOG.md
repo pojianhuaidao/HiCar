@@ -1,3 +1,20 @@
+## 0.3.49（残留问题收口 + 诊断可取证）
+- 修复（蓝牙控制通道被误判成故障，日志里那条 `read failed, socket might closed or timeout, read ret: -1`）：
+  - 新增 `BluetoothReadErrors.kt`：`isPeerClosedError()` 统一识别「读返回 -1」的四类文案（`read return: -1`、`read ret: -1`、`socket might closed`、`bt socket closed`）。安卓 12 起同一件事的异常文案换了，旧判断只认第一种，于是把手机正常断开报成了通道读失败。
+  - `RfcommServer` / `RfcommClient` 的读循环改用该判断：命中即按对端断开走 `onClosed()` 收尾，不再走 `onConnectionError`。
+  - 真失败时改由 `describeReadFailure()` 出文案：异常类名 + 原文 + cause + `socket已连=是/否`，日志与导出的诊断文件里能直接看出是链路断了、还是本地已经把 socket 关了。
+- 诊断（手动选了车机热点却读不到配置，现场只剩一句「读不到热点配置」）：
+  - `WirelessPreferences` 新增 `hotspotProblemDetail()`：判定失败时把四路输入状态压成一行进日志——车机 WiFi 开关、手填名称/口令是否有、本进程自己开的热点、自动读取缓存来源（无 / 不可信 / 名称空 / 可用）、上次真读到的兜底值。
+  - 该分支额外强制重读一次热点（`CarHotspotAutoReader.warmUp(force = true)`）：首次连接时缓存还没建好、或刚弹过调试授权的情况，不用再手动重试一次才连上。
+  - 逐路原因（ADB shell / 系统属性 / 配置文件 / Settings / 系统接口各自结果）原本就打在「热点读取」行，这次把判定结论也钉进同一份诊断日志。
+- 诊断（`NotTrusted` 到底是哪一侧记录对不上）：
+  - `WirelessController` 在「配对记录对不上」分支加一行日志：`Peer(17)` = 手机拒了本机证明；`NotTrusted` = 本机没有这台手机的记录、手机侧还留着它。两种情况处理方向不同，日志里直接分开写。
+- 仍未根治（如实标注，不假装修好）：
+  - 「建网失败：车机 WiFi 关着」属车机侧热点与网络都没开，App 只能提示并留证，改不了车机状态。
+  - 车机没开网络 ADB、系统属性与配置文件里确实没有热点口令时，除 `lastGood` 兜底外没有其它可读来源，只能留证后由车主手填一次。
+- 未动：投屏编码与播放链路、PIN 配对握手报文格式、0.3.48 的配对记录自愈逻辑，一行未改。
+- 版本号升到 0.3.49（349）。
+
 ## 0.3.48（配对记录自愈）
 
 - 修复（手机删掉车机后仍然连不上、停在 `0x8080` / `errorCode=17`）：12-14 20:00:01 的日志里，本机在

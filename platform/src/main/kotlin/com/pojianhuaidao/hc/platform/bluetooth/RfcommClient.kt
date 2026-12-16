@@ -181,7 +181,13 @@ class RfcommClient(
             }
         } catch (e: IOException) {
             if (isClosed()) return
-            if (e.message?.contains(PEER_CLOSED_TEXT) == true) events.onClosed() else events.onConnectionError("读失败：${describe(e)}")
+            if (isPeerClosedError(e.message)) {
+                // 0.3.49：安卓 12 起同一件事的异常文案变成「read failed, socket might closed or timeout, read ret: -1」，
+                // 旧判断只认「read return: -1」，于是把对端正常断开报成了蓝牙控制通道故障。
+                events.onClosed()
+            } else {
+                events.onConnectionError(describeReadFailure(e, client))
+            }
         }
     }
 

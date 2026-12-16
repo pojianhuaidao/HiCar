@@ -1856,6 +1856,8 @@ class WirelessController(
         refreshIdleStatus("上一次连接结束")
         // 0.3.24：状态刷新之后再核对一次——入口打开那次读到的界面状态可能还没更新，这条才是用户真正看到的。
         if (reason is WirelessEndReason.AuthFailed && reason.failure.isStalePairingRejected) {
+            // 0.3.49：把「哪一侧的记录对不上」写进日志，车主导出诊断就能直接判断该在哪边删设备重配。
+            Log.i(TAG, "配对记录对不上：" + reason.failure + "（Peer(17)=手机拒了本机证明；NotTrusted=本机没有这台手机的记录、手机侧还留着它）→ 改走输码/扫码重配")
             Log.i(TAG, "补配对入口打开后界面提示：${pairingHintFact(staleByReason = true)}")
         }
     }
