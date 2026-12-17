@@ -76,6 +76,7 @@ import com.pojianhuaidao.hc.wifi.CarHotspotAuto
 import com.pojianhuaidao.hc.wifi.CarHotspotAutoPreferences
 import com.pojianhuaidao.hc.wifi.ScanPause
 import com.pojianhuaidao.hc.wifi.ShellSoftApRebuild
+import com.pojianhuaidao.hc.wifi.ShellWifiSwitch
 import com.pojianhuaidao.hc.wifi.hotspotOpenFailure
 import java.io.File
 import java.io.IOException
@@ -1514,6 +1515,10 @@ class WirelessController(
                         events,
                         fixedName = wirelessPrefs.directGroupName,
                         fixedPass = wirelessPrefs.directGroupPassphrase,
+                        // 0.3.53：车机自带热点开着时系统往往把 WiFi 关掉，建直连组却要 WiFi 开。以前只能让车主
+                        // 自己去设置里点一次（0.3.52 甚至错判成「直连组不依赖 WiFi 开关」，实车证明那次是车主手动开的）。
+                        // 这里给一个本机 shell 通道，关着时自己开，只动开关，事后写进日志。
+                        wifiSwitch = ShellWifiSwitch(app),
                     ) { Log.i(TAG, "[$id] 直连：$it") }
                 }
             } else {

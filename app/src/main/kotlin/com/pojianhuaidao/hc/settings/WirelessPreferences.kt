@@ -95,14 +95,15 @@ class WirelessPreferences(context: Context) {
             // 每次都是「手机已进热点、始终不连车机端口」，同一天改走直连组立刻投屏；以前 AUTO 见到热点
             // 就选它，等于每次都往不通的那条路上撞。上一次热点模式在这步失败过，就先走直连组。
             if (mode == WirelessRouteMode.AUTO && hotspotModeKnownBroken) {
-                // 0.3.52：这里原来还要求「车机 WiFi 开着」才肯改道，实车日志证明这个门槛是错的——
-                // 12-17 07:40 那次判定时 WiFi=关，直连组照样建起来了（组主网卡 p2p-wlan0-0，5745 MHz，
-                // 「车机 WiFi 没连，依次试5745、5180…」），随后投屏成功。直连组走的是 P2P 网卡，不依赖 WiFi 开关，
-                // 卡着这个门槛只会让车主「点一下连接什么都不发生」，还得自己去开 WiFi、手动切无线方式。
+                // 0.3.52 这里曾写成「直连组不依赖车机 WiFi 开关」，还据此删掉了原有的 WiFi 门槛。判断是错的：
+                // 12-17 07:40 那次直连组建起来之前，是车主自己手动在车机设置里打开了 WiFi（07:40:13 判定时
+                // WiFi=关，07:40:25 建组前才开）。直连组要 WiFi 开才建得起来，这点见 WifiDirectGroup.waitWifiOn。
+                // 0.3.53 起不靠这个判定兜，改成建组前 WiFi 关着就自己打开（只动开关，日志留痕），
+                // 车主点一下连接就行，不用再去设置里点 WiFi、也不用手动切无线方式。
                 logWirelessVerdict(
                     direct = true,
                     hotspotName = hotspot.networkName,
-                    note = "上次热点模式卡在手机没连车机端口，这次自动改走直连组（直连组不依赖车机 WiFi 开关）",
+                    note = "上次热点模式卡在手机没连车机端口，这次自动改走直连组（建组前 WiFi 关着会自动打开）",
                 )
                 return WirelessRoute.Direct("车机热点上次没连通（手机进了热点但不连车机端口），这次自动改走直连组")
             }
@@ -135,8 +136,15 @@ class WirelessPreferences(context: Context) {
             logWirelessVerdict(direct = true, hotspotName = null, note = "热点没读到，车机 WiFi 开着，走直连组")
             WirelessRoute.Direct("热点没开、车机 WiFi 开着，走直连组")
         } else {
-            logWirelessVerdict(direct = false, hotspotName = null, note = "热点和 WiFi 都没开，这次不连")
-            WirelessRoute.None("车机热点和 WiFi 都没开：开一个就能连（热点自动复用，WiFi 走直连组）")
+            // 0.3.53：热点和 WiFi 都关着时以前直接报「开一个就能连」，等于把动手的活推回给车主。自动模式下
+            // 这里照样走直连组：建组前 WiFi 关着会自动打开（只动开关，写日志），车主点一下就行。
+            // 真开不起来时，直连组会把原因说清楚（见 WifiDirectGroup.wifiOffMessage）。
+            logWirelessVerdict(
+                direct = true,
+                hotspotName = null,
+                note = "热点没读到、车机 WiFi 关着，走直连组（建组前自动打开 WiFi）",
+            )
+            WirelessRoute.Direct("热点没开、车机 WiFi 关着，走直连组（建组前自动打开 WiFi）")
         }
     }
 

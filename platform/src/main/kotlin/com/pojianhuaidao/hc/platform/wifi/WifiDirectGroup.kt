@@ -64,6 +64,21 @@ interface DirectGroupEvents {
 }
 
 /**
+ * 建直连组前把车机 WiFi 打开用的通道。
+ *
+ * 车机自带热点开着时，系统往往把 WiFi 关掉（网卡被热点占住）；直连组要 WiFi 开才能建。车主不想每次连接前自己去
+ * 设置里点一次，所以由调用方给一个能打开开关的通道（车机上是本机 shell）。**只动 WiFi 开关**，不碰热点的名称、
+ * 口令、频段——热点是车主开的，改配置会让他手机上存的密码失效。
+ */
+fun interface WifiSwitch {
+    /**
+     * 让系统打开 WiFi。返回 null 表示已经打开（调完用真值复查过，或至少命令跑通了）；否则返回给车主看的一句话，
+     * 说明为什么打不开。
+     */
+    fun turnOn(): String?
+}
+
+/**
  * 车机建 WiFi 直连组、自己当组主。用法同 [LocalHotspotHandle]：[start] 开始建，[stop] 拆掉；每次连接新建一个，用完即弃。
  * 手机作为组成员加入，车机自己连着的 WiFi 不断。
  *
@@ -93,6 +108,8 @@ class WifiDirectGroupOwner(
     private val fixedName: String? = null,
     /** 固定的口令：与 [fixedName] 成对使用。null 表示随机生成。 */
     private val fixedPass: String? = null,
+    /** WiFi 关着时自动打开它用的通道。null 表示不自动开，关着就照旧报错。 */
+    private val wifiSwitch: WifiSwitch? = null,
     private val log: (String) -> Unit,
 ) : LocalHotspotHandle {
     private val app: Context = context.applicationContext ?: context
@@ -123,6 +140,12 @@ class WifiDirectGroupOwner(
 
     /** 安卓 6～9 上本次指定过直连信道，拆组后要设回不限制。 */
     private var pinned = false
+
+    /** 已经试过自动打开 WiFi：只试一次，免得反复弹命令。 */
+    private var wifiTurnTried = false
+
+    /** 自动打开 WiFi 失败的原因，给车主看的一句话。 */
+    private var wifiTurnProblem: String? = null
 
     /** 安卓 6～9：等系统回话的那次「指定信道」的序号；系统的直连没开时不回话，到点按没建成报。 */
     private var pinRequest = 0
@@ -168,21 +191,24 @@ class WifiDirectGroupOwner(
 
     /**
      * 建组要车机 WiFi 开着。这台车开过本地热点后 WiFi 会被关掉、停热点一两秒后才回来，所以关着时先等一会儿；
-     * 到点还关着就明说，不让每个频率挨个被拒。
+     * 等不到就自己开（[wifiSwitch]）：车机自带热点开着时 WiFi 往往一直是关的，让车主每次手动去设置里点一次不现实。
+     * 自动打开也只动开关，不改热点的名称、口令、频段。开也开不成才明说，不让每个频率挨个被拒。
      */
     private fun waitWifiOn() {
         if (stopped || stage != Stage.IDLE) return
         val on = wifiEnabled()
-        if (!on && now() < deadline) {
-            handler.postDelayed({ waitWifiOn() }, POLL_MS)
-            return
-        }
         if (!on) {
-            return fail(
-                "车机 WiFi 关着，建不了直连组（等了 ${WIFI_ON_WAIT_MS / 1000} 秒也没开）。" +
-                    "车机自带热点开着时网卡被热点占住，WiFi 必然关着——先在车机设置里关掉热点再点一次开始；" +
-                    "不想关热点就把无线方式改成「车机自带热点」",
-            )
+            if (now() < deadline) {
+                handler.postDelayed({ waitWifiOn() }, POLL_MS)
+                return
+            }
+            // 0.3.53：这里原来只等到点就 fail，实车 12-17 07:40 那次的直连组是车主自己手动开 WiFi 才建起来的，
+            // 0.3.52 把它当成「直连组不依赖 WiFi 开关」，判断错了。现在改成自己开：只试一次，全程写日志。
+            if (!wifiTurnTried && wifiSwitch != null) {
+                turnWifiOn()
+                return
+            }
+            return fail(wifiOffMessage())
         }
         checkLocation()
         val station = stationFrequency()
@@ -213,6 +239,46 @@ class WifiDirectGroupOwner(
                 }
             }
         }
+    }
+
+    /**
+     * 让系统把 WiFi 打开。只试一次（[wifiTurnTried]），成功与否都写日志，改造了车主车机就要留下痕迹。
+     * 打开以后不是立刻建组，而是回到 [waitWifiOn] 等 [WIFI_TURN_WAIT_MS]，以系统真值为准：命令回话成功不代表开关已翻。
+     */
+    private fun turnWifiOn() {
+        wifiTurnTried = true
+        val open = wifiSwitch ?: return fail(wifiOffMessage())
+        log(
+            "车机 WiFi 关着：等了 ${WIFI_ON_WAIT_MS / 1000} 秒没自己开，改为由本机打开 WiFi（只动开关，" +
+                "不改车机热点的名称、口令、频段）",
+        )
+        val started = now()
+        val problem = try {
+            open.turnOn()
+        } catch (e: RuntimeException) {
+            describe(e)
+        }
+        val cost = now() - started
+        deadline = now() + WIFI_TURN_WAIT_MS
+        if (problem != null) {
+            wifiTurnProblem = problem
+            log("自动打开 WiFi 没成功（用时 $cost ms）：$problem")
+            return fail(wifiOffMessage())
+        }
+        log("已让系统打开 WiFi（用时 $cost ms），等开关真的翻过来（最多 ${WIFI_TURN_WAIT_MS / 1000} 秒）")
+        handler.postDelayed({ waitWifiOn() }, POLL_MS)
+    }
+
+    /** WiFi 关着时的失败话术：开也开不成就把真实原因带出来，别只说「没开」。 */
+    private fun wifiOffMessage(): String {
+        val tried = if (!wifiTurnTried || wifiSwitch == null) {
+            "等了 ${WIFI_ON_WAIT_MS / 1000} 秒也没开"
+        } else {
+            "等了 ${WIFI_ON_WAIT_MS / 1000} 秒没开，自动打开也没成（${wifiTurnProblem ?: "开关没翻过来"}）"
+        }
+        return "车机 WiFi 关着，建不了直连组（$tried）。" +
+            "车机自带热点开着时网卡被热点占住，WiFi 往往一直关着——把无线方式改成「车机自带热点」，" +
+            "或先在车机设置里关掉热点再点一次开始"
     }
 
     /**
@@ -727,6 +793,12 @@ class WifiDirectGroupOwner(
 
         /** 车机 WiFi 关着时等它开的上限（停本地热点后一两秒才回来）。 */
         const val WIFI_ON_WAIT_MS = 3_000L
+
+        /**
+         * 自动打开 WiFi 后等开关真的翻过来的上限。系统把 WiFi 从关到开要重新起 supplicant、扫一遍信道，
+         * 车机上实测一两秒到六七秒都有，给 10 秒；到点还没开就按失败报，不无限等。
+         */
+        const val WIFI_TURN_WAIT_MS = 10_000L
 
         /** 拆残留组后等它真的没了的上限。 */
         const val CLEAR_WAIT_MS = 3_000L
