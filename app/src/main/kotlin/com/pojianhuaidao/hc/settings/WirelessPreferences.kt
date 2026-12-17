@@ -95,22 +95,16 @@ class WirelessPreferences(context: Context) {
             // 每次都是「手机已进热点、始终不连车机端口」，同一天改走直连组立刻投屏；以前 AUTO 见到热点
             // 就选它，等于每次都往不通的那条路上撞。上一次热点模式在这步失败过，就先走直连组。
             if (mode == WirelessRouteMode.AUTO && hotspotModeKnownBroken) {
-                // 改走直连组要车机 WiFi 网卡建组；热点开着时 WiFi 常被关着，这时只能如实提示，不能硬连。
-                val wifiOn = runCatching { WifiStatus.read(appContext).wifiEnabled }.getOrDefault(false)
-                if (wifiOn) {
-                    logWirelessVerdict(
-                        direct = true,
-                        hotspotName = hotspot.networkName,
-                        note = "上次热点模式卡在手机没连车机端口，这次自动改走直连组",
-                    )
-                    return WirelessRoute.Direct("车机热点上次没连通（手机进了热点但不连车机端口），这次自动改走直连组")
-                }
+                // 0.3.52：这里原来还要求「车机 WiFi 开着」才肯改道，实车日志证明这个门槛是错的——
+                // 12-17 07:40 那次判定时 WiFi=关，直连组照样建起来了（组主网卡 p2p-wlan0-0，5745 MHz，
+                // 「车机 WiFi 没连，依次试5745、5180…」），随后投屏成功。直连组走的是 P2P 网卡，不依赖 WiFi 开关，
+                // 卡着这个门槛只会让车主「点一下连接什么都不发生」，还得自己去开 WiFi、手动切无线方式。
                 logWirelessVerdict(
-                    direct = false,
+                    direct = true,
                     hotspotName = hotspot.networkName,
-                    note = "上次热点模式卡在手机没连车机端口，但车机 WiFi 关着，建不了直连组",
+                    note = "上次热点模式卡在手机没连车机端口，这次自动改走直连组（直连组不依赖车机 WiFi 开关）",
                 )
-                return WirelessRoute.None("车机热点这条路手机连不上车机端口；改走直连组要先把车机的 WiFi 打开（热点开着也能开 WiFi）")
+                return WirelessRoute.Direct("车机热点上次没连通（手机进了热点但不连车机端口），这次自动改走直连组")
             }
             logWirelessVerdict(
                 direct = false,

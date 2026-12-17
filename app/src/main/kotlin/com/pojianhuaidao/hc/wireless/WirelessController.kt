@@ -1445,6 +1445,14 @@ class WirelessController(
         /** 投屏开始过。 */
         var projected = false
 
+        /** 连接串已经发给手机（进到「等手机连上端口」这一步）。0.3.52：走车机热点时靠它判断手机到底有没有连上来。 */
+        @Volatile
+        var infoSent = false
+
+        /** 手机真连上了车机的数据端口（进入 WiFi 握手）。连上过就不算「手机没连上端口」。 */
+        @Volatile
+        var phoneJoined = false
+
         /** 这次连的手机的蓝牙地址：主动回连时是拨的那台，扫码时手机经蓝牙连上来才知道；投屏开始后记进「连成功过的手机」。 */
         var phoneAddress: String? = reconnect?.address
 
@@ -1598,6 +1606,8 @@ class WirelessController(
         if (event is SessionEvent.Diagnostic) Log.d(TAG, "[${current.id}] $event") else Log.i(TAG, "[${current.id}] $event")
         // 在协议线程上同步建好解码器：之后的帧也在这个线程上送，保证第一帧到时解码器已经接上。
         if (event is SessionEvent.VideoNegotiated) prepareDecoder(current, event.video)
+        // 0.3.52：手机真连上了车机端口。走车机热点时用这个区分「手机没连上来」和「连上来又断了」。
+        if (event is SessionEvent.PhoneConnected) current.phoneJoined = true
         post { onSessionEvent(current, event) }
     }
 
@@ -1606,6 +1616,8 @@ class WirelessController(
         Log.i(TAG, "[${current.id}] $event")
         // 结束原因按发生的先后记，不等调度线程排到。
         if (event is WirelessEvent.Ended) current.causes.onSessionEnded(event.reason)
+        // 0.3.52：连接串已下发＝走到「等手机连上端口」这一步。后面手机一直没连上来，就是这条路不通。
+        if (event is WirelessEvent.ConnectionInfoSent) current.infoSent = true
         post {
             if (current !== attempt || current.finished) return@post
             when (event) {
@@ -1632,18 +1644,30 @@ class WirelessController(
     /**
      * 0.3.51：把这次走的哪条无线方式、结果如何记进设置，给「无线方式自动判定」下次用。
      *
-     * 只记一种情况：走的是车机自带热点，且结束在「手机加入 WiFi」这一步。实车日志里这条路每次都是
-     * 「手机已经进了热点（系统报客户端数≥1）、却始终不连车机的数据端口」，同一天改走直连组立刻投屏；
+     * 只记一种情况：走的是车机自带热点、连接串已经发给手机，但手机**始终没连上车机的数据端口**，全程没投屏成功。
+     * 实车日志里这条路每次都是「手机已经进了热点（系统报客户端数≥1）、却始终不连车机的数据端口」，改走直连组立刻投屏；
      * 记下来以后 AUTO 就先走直连组，别每次都先撞一遍不通的路。热点真投屏成功时由 [onSessionEvent] 撤掉记号。
+     *
+     * 0.3.52 的修正：0.3.51 只认「结束原因正好是 Failed(PHONE_JOIN)」。可 12-17 07:38～07:40 的实车日志里，三次走热点
+     * 都是连接串发出后手机把蓝牙控制通道关了、端口一直没人来连，车主等不下去按了停止（`Ended(本机停止)`），记号一次都
+     * 没落下——AUTO 每次还是先撞热点，最后靠手动选直连组才投屏成功。现在按「有没有真连上端口」算：手机连上过端口的
+     * （[Attempt.phoneJoined]）不记，其余（失败、超时、车主停掉）只要连接串发出去过就记。
      */
     private fun noteRouteOutcome(current: Attempt, reason: WirelessEndReason) {
         if (current.carHotspot == null) return
-        val failed = reason as? WirelessEndReason.Failed ?: return
-        if (failed.step != WirelessStep.PHONE_JOIN) return
+        // 投屏成功过就不算这条路不通（成功时记号已由 VideoStarted 撤掉）。
+        if (current.projected) return
+        // 手机真连上过端口、之后才断的，是别的原因，不记「热点不通」。
+        if (current.phoneJoined) return
+        val failed = reason as? WirelessEndReason.Failed
+        val failedJoin = failed?.step == WirelessStep.PHONE_JOIN
+        // 0.3.51 只认 Failed(PHONE_JOIN)；实车里这条路多是车主等不下去按停止，所以只要连接串发出去过、手机始终没连上端口，也算这条路不通。
+        if (!failedJoin && !current.infoSent) return
+        val why = if (failedJoin) failed?.detail.orEmpty() else "连接串已发出、手机没连上车机端口就结束了（$reason）"
         wirelessPrefs.recordHotspotJoinFailure()
         Log.i(
             TAG,
-            "[${current.id}] 热点模式卡在「手机进了热点但没连车机端口」（${failed.detail}）：" +
+            "[${current.id}] 热点模式卡在「手机进了热点但没连车机端口」（$why）：" +
                 "已记下，下次无线方式自动判定改走直连组",
         )
     }
@@ -1817,6 +1841,16 @@ class WirelessController(
 
     /** 一次连接收尾之后：回到空闲（更新空闲说明、退出前台）。 */
     private fun afterAttempt(current: Attempt) {
+        // 0.3.52：投屏成功过又断的，把「投屏了多久、怎么断的」写进日志。12-17 那次是投屏 8 秒后 PEER_TEARDOWN、
+        // 断前还收到一条 DMSDP type=518（isUserDisconnect:0），光看现有日志分不清是手机侧主动还是链路问题。
+        if (current.projected) {
+            val ms = SystemClock.elapsedRealtime() - current.startedAt
+            Log.i(
+                TAG,
+                "[${current.id}] 投屏结束：从点连接到收尾共 ${"%.1f".format(ms / 1000.0)} 秒，" +
+                    "结束原因 ${current.causes.result()}，本机停止=${current.stopReason == StopReason.USER}",
+            )
+        }
         // 热点跟着连接走：连接结束就关、复查车机 WiFi（见 [syncHotspotStandby]）。不再自动回到等待。
         lastEndByUser = current.stopReason == StopReason.USER
         // 0.3.46：这一轮用「本机存下的上次那份车机热点」去连却没连成，就把那份删掉。
