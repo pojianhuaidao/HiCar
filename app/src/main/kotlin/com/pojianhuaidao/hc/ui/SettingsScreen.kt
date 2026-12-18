@@ -188,9 +188,7 @@ private fun CategoryContent(
             ) {
                 // 0.3.36：无线方式（车机自带热点 / WiFi 直连组）连同热点名、密码、BSSID、信道一起挂回来。
                 // 上一版只留了「蓝牙连上自动连接」，车主在设置页里根本找不到热点名和密码这两格。
-                WirelessModeSetting(wireless)
                 ConnectOnBluetoothSetting(wireless)
-                CarHotspotOnExitSetting()
             }
         SettingsCategory.AUDIO -> AudioSettingsSection()
         SettingsCategory.KEYS -> MediaKeySettingsSection()

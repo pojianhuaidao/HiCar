@@ -85,68 +85,11 @@ class WirelessPreferences(context: Context) {
      * 每次判定都往应用日志写一行「无线方式判定」，把结论和原因记下来。
      */
     fun resolveRoute(): WirelessRoute {
-        val mode = routeMode
-        if (mode == WirelessRouteMode.DIRECT) {
-            logWirelessVerdict(direct = true, hotspotName = null, note = "手动选了直连组，不进热点判定")
-            return WirelessRoute.Direct("设置里手动选了 WiFi 直连组")
-        }
-        // 0.3.54：热点路线卡在「手机没连上车机端口」后，本次连接内改用直连组重来一次。
-        // 只在紧接着的那一次连接里生效，不落盘、不跨会话（见 [forceDirectNextRoute]）。
-        // 标记不在这里清：判定会被界面刷新等地方反复调用（[usesWifiDirect]），在这里清会被提前吃掉，
-        // 真正的连接反倒又走回热点。清标记由拿到路线的那一方做（[consumeForceDirectOnce]）。
-        if (mode == WirelessRouteMode.AUTO && forceDirectOnce) {
-            logWirelessVerdict(
-                direct = true,
-                hotspotName = null,
-                note = "本次热点路线卡在手机没连车机端口，本次连接内改用直连组重来一次",
-            )
-            return WirelessRoute.Direct("本次热点路线没通（手机进了热点但不连车机端口），改用直连组重来一次")
-        }
-        val hotspot = detectCarHotspot()
-        if (hotspot != null) {
-            // 0.3.54：热点开着就优先复用现成热点——车主现场的选择优先。
-            // 0.3.51 曾按「上一次热点没连通」自动改走直连组，但那个记号一旦写下就一直留着（0.3.52 又把
-            // 熄火/锁车打断也算成热点不通），结果热点这条路被永久降级，跟车主「热点开着优先复用」的要求相反。
-            // 现在改回：热点读得到就用热点；热点这次真没通，由本次连接内切直连组兜（见上面的 [forceDirectOnce]）。
-            logWirelessVerdict(
-                direct = false,
-                hotspotName = hotspot.networkName,
-                note = "读到车机热点，复用它的名称和密码",
-            )
-            return WirelessRoute.Hotspot(hotspot, "车机热点已开，复用它的名称和密码")
-        }
-        if (mode == WirelessRouteMode.HOTSPOT) {
-            val problem = hotspotProblemDetail()
-            logWirelessVerdict(
-                direct = false,
-                hotspotName = null,
-                note = "手动选了车机热点，但读不到热点配置（$problem）",
-            )
-            CarHotspotAutoReader.warmUp(appContext, force = true)
-            // 0.3.50：以前不管什么原因都只说「请先在车机上打开热点」，车机重启后「远程调试」被固件关掉也一样——
-            // 车主照着开热点也没用。读热点走的是本机 5555，这里按真实原因说人话。
-            val hint = ShellHotspotHolder.failureHint()
-            return if (hint != null) {
-                WirelessRoute.None("手动选了车机热点，但读不到热点配置：$hint")
-            } else {
-                WirelessRoute.None("手动选了车机热点，但读不到热点配置：请先在车机上打开热点")
-            }
-        }
-        val wifiOn = runCatching { WifiStatus.read(appContext).wifiEnabled }.getOrDefault(false)
-        return if (wifiOn) {
-            logWirelessVerdict(direct = true, hotspotName = null, note = "热点没读到，车机 WiFi 开着，走直连组")
-            WirelessRoute.Direct("热点没开、车机 WiFi 开着，走直连组")
-        } else {
-            // 0.3.53：热点和 WiFi 都关着时以前直接报「开一个就能连」，等于把动手的活推回给车主。自动模式下
-            // 这里照样走直连组：建组前 WiFi 关着会自动打开（只动开关，写日志），车主点一下就行。
-            // 真开不起来时，直连组会把原因说清楚（见 WifiDirectGroup.wifiOffMessage）。
-            logWirelessVerdict(
-                direct = true,
-                hotspotName = null,
-                note = "热点没读到、车机 WiFi 关着，走直连组（建组前自动打开 WiFi）",
-            )
-            WirelessRoute.Direct("热点没开、车机 WiFi 关着，走直连组（建组前自动打开 WiFi）")
-        }
+        // 0.3.57：写死走 WiFi 直连组，不再在「车机自带热点 / WiFi 直连」之间判定。
+        // 连接前自动打开车机 WiFi（见 WifiDirectGroup.turnWifiOn），连接结束后自动把车机热点开回来
+        // （见 WirelessController.restoreCarHotspot）。设置页不再暴露无线方式，车主不必再理解这两条路的区别。
+        logWirelessVerdict(direct = true, hotspotName = null, note = "写死走 WiFi 直连组")
+        return WirelessRoute.Direct("写死走 WiFi 直连组")
     }
 
     /** 走直连组时为 true：这时 [carHotspotSettings] 返回 null。 */

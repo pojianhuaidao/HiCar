@@ -2052,7 +2052,8 @@ class WirelessController(
      * [CarHotspotAuto.open] 本身幂等：热点还开着就是 `ALREADY_ON`，不动名称、口令、频段，也不接管车主的热点。
      */
     private fun restoreCarHotspot(current: Attempt) {
-        val disturbed = current.hotspotMayBeOff || (current.directGroup && current.carHotspot != null)
+        // 0.3.57：写死「连接结束就把车机热点开回来」，不再看这次碰没碰过热点、走的是哪条路。
+        val disturbed = true
         if (!disturbed) return
         val auto = carHotspotAuto
         if (auto == null) {
