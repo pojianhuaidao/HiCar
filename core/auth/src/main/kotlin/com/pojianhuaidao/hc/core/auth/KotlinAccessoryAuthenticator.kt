@@ -165,21 +165,24 @@ class KotlinAccessoryAuthenticator(
         )
         identity = ensured.identity
         identityNew = ensured.created
-        // 0.3.23 起免码回连要看配对时间戳，0.3.54 的判定见下面 verifiedPeer（写库时间非空即可）。
+        // 0.3.23 起免码回连要看配对时间戳。
         val peerVerifiedAt = runCatching { trustStore.pairingVerifiedAt(serviceId, peerId) }.getOrNull()
         val peerWrittenAt = runCatching { trustStore.pairingWrittenAt(serviceId, peerId) }.getOrNull()
-        // 0.3.54：只写过库、还没等到首帧视频的记录也算已配对，可以直接免码回连。
-        // 12-17 实车：PIN 配对之后 WiFi 一直没连上，首帧视频永远不来，verifiedAt 就永远是空 ——
-        // 结果每次连都重新弹配对码。手机拒绝（验签失败那类 17）时会 markReconnectPending，
-        // 下次 init 按未信任处理，所以放宽门槛不会把「记录脏了」的死循环带回来。
+        // 0.3.55：免码门禁回到「真机确认过才算已配对」（verifiedAt 非空），只写过库的不再放行。
+        // 0.3.54 曾经放宽成「写过库就算」（or peerWrittenAt != null），0.3.54 真机日志证明这条放错了地方：
+        // 12-18 第 2 次 PIN 配对写完库后热点一直没通、会话没跑完（手机侧长期公钥没落盘），
+        // 第 5 次回连本机按「已配对」直接发 TRUSTED_RECONNECT，手机按 authId 验不过本机证明，回 0x8080/17，
+        // 车机再弹配对码让用户输，输完还是失败——一个本机自以为是的「可信」把用户带进了死路。
+        // 写库保留（诊断、备份都用得上），但只有跑完过完整会话、有真机确认时间的那条记录才允许免码。
         val verifiedPeer = trustStore.findPeer(serviceId, peerId)
-            ?.takeIf { !peerReconnectPending && (peerVerifiedAt != null || peerWrittenAt != null) }
+            ?.takeIf { !peerReconnectPending && peerVerifiedAt != null }
         trustedPeer = verifiedPeer
         peerTrusted = verifiedPeer != null
         pairingNote = when {
             verifiedPeer != null -> null
             peerReconnectPending -> "本机有这台手机的配对记录，但已按待重配处理"
-            peerWrittenAt != null -> "本机有这台手机的配对记录（写过库，真机确认时间等首帧视频补），本次按已配对处理"
+            peerWrittenAt != null ->
+                "本机写过这台手机的配对记录，但没有真机确认时间（上次会话没跑完）：本次按未配对走输码，不冒充已配对"
             else -> null
         }
     }

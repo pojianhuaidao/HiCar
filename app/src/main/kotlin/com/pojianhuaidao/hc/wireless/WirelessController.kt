@@ -2006,7 +2006,35 @@ class WirelessController(
         // 车主的原厂 HiCar 也连不上，只能重启车机。这里是一次连接收尾的唯一出口（含失败、超时、
         // 用户停止、服务被系统收回），所以恢复必须在这儿做。
         wifiRestore.onConnectionOver(userStopped = lastEndByUser)
+        restoreHotspotAfterDirect(current)
         afterAttempt(current)
+    }
+
+    /**
+     * 0.3.55：直连组拆掉之后把车机热点还回去。
+     *
+     * 12-18 日志：热点开着的时候切 WiFi 直连（热点路线不通自动切、车主手选直连都算），直连组一拆，
+     * 车机热点就再也没回来 —— [WifiRestore] 只管「车机 WiFi 开关」这一项，看不见热点，
+     * 车主退出直连后在手机上找不到车机的热点，只能自己进设置再点一次。
+     * 这里收尾时按「自动打开车机热点」补一次：只负责把热点开起来，名称、口令、频段一概不动（读系统现成的那份）。
+     */
+    private fun restoreHotspotAfterDirect(current: Attempt) {
+        if (!current.directGroup) return
+        val auto = carHotspotAuto ?: return
+        if (!CarHotspotAutoPreferences(app).enabled) {
+            Log.i(TAG, "[${current.id}] 直连结束：没开「自动打开车机热点」，不碰热点")
+            return
+        }
+        val result = runCatching { auto.open(current.id) }.getOrElse { return }
+        val failure = result.hotspotOpenFailure()
+        Log.i(
+            TAG,
+            if (failure == null) {
+                "[${current.id}] 直连结束：车机热点已按原配置重新打开"
+            } else {
+                "[${current.id}] 直连结束：重开车机热点失败（$failure），热点保持关闭"
+            },
+        )
     }
 
     /** 一次连接收尾之后：回到空闲（更新空闲说明、退出前台）。 */

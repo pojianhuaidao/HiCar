@@ -101,11 +101,14 @@ internal class ProductionWirelessLayers(
             KotlinAccessoryAuthenticator(it, config.trustStore, config.random, dropStaleRecordOnReject = true)
         }
         val info = config.authDeviceInfo()
-        // 0.3.48：无线这一段开自愈——手机按旧记录免码回连却被手机以 errorCode=17 拒掉（它那边删了本机）时，
-        // 不在 0x8080 上结束连接：认证层已作废车机侧那条旧记录，会话层保留连接等手机改走输码重新配对，
-        // 与原厂「手机删掉车机后能立刻重新拿验证码连上」一致。有线（Layers.kt）保持原状。
+        // 0.3.55：无线这一段的「17 后保留连接等手机改走输码」关掉（repairStalePairing = false）。
+        // 0.3.48 开它是想让手机删了车机后能当场重配，但 12-18 真机日志显示它变成新的死路：
+        // 车机作废旧记录、留连接等手机重发 has_pin=true，界面弹出配对码，用户老老实实把码输进手机，
+        // 手机这一轮的认证上下文已经废了，输完照样 NotTrusted 结束——用户看到的是「配对码能输、输完就失败」。
+        // 旧记录该不该作废、作废之后要不要开补配对入口，交给上层收尾（controller 里 17 的分支会开 0x180F 广播），
+        // 连接本身在 17 这一步就干净地结束，不摆一个注定失败的配对码给用户。
         val session = HiCarAuthSession(
-            config.authConfig(pinCode), factory, config.random, stsRawProof = true, repairStalePairing = true,
+            config.authConfig(pinCode), factory, config.random, stsRawProof = true, repairStalePairing = false,
         ) { info }
         return object : AuthLayer {
             override fun feed(data: ByteArray, offset: Int, length: Int) = session.feed(data, offset, length)

@@ -111,6 +111,14 @@ public final class SoftApRebuildMain {
         Object security = call(config, "getSecurityType");
         if (security instanceof Integer) detail.append("|sec=").append(security);
 
+        // 0.3.55：先看这个系统到底有没有「按配置把热点开回来」的接口，没有就一步都别动。
+        // 旧版是先 stopSoftAp、发现 startSoftAp(config) 不存在再报 start_unsupported——
+        // 结果热点被关掉以后再也没开回来（12-18 日志：sec=1|stopMs=6108|error=start_unsupported）。
+        Method start = findStartMethod(wifi, config);
+        if (start == null) {
+            return new String[]{"UNSUPPORTED", detail.append("|precheck=no_start_with_config|error=start_unsupported_precheck").toString()};
+        }
+
         long began = System.currentTimeMillis();
 
         // 1. 关掉现在的热点。
@@ -124,34 +132,67 @@ public final class SoftApRebuildMain {
 
         // 2. 用同一份配置再开。
         long startAt = System.currentTimeMillis();
+        boolean invoked = false;
         try {
-            if (!startSoftAp(wifi, config)) {
-                return new String[]{"FAILED", detail.append("|error=start_unsupported").toString()};
-            }
+            start.invoke(wifi, config);
+            invoked = true;
         } catch (Throwable t) {
-            return new String[]{"FAILED", detail.append("|error=start_").append(t.getClass().getSimpleName()).toString()};
+            detail.append("|startError=").append(t.getClass().getSimpleName());
         }
-        boolean started = waitAp(true, START_WAIT_MS);
+        boolean started = invoked && waitAp(true, START_WAIT_MS);
         detail.append("|startMs=").append(System.currentTimeMillis() - startAt)
             .append("|stopped=").append(stopped ? "yes" : "no")
             .append("|started=").append(started ? "yes" : "no");
-        if (!started) {
-            return new String[]{"FAILED", detail.append("|error=ap_not_up").toString()};
+        if (started) return new String[]{"OK", detail.toString()};
+
+        // 3. 兜底：接口那边开不起来，就用系统自带的 `cmd wifi start-softap` 按同一份配置再开一次。
+        // 热点已经被关掉了，能开回来比「报告开不起来」有用——车主的热点不能就这么没了。
+        boolean fallbackTried = startByCmd(config);
+        detail.append("|fallback=").append(fallbackTried ? "cmd" : "none");
+        if (fallbackTried) {
+            waitAp(true, START_WAIT_MS);
+            boolean upAgain = apUp();
+            detail.append("|upAfterFallback=").append(upAgain ? "yes" : "no");
+            if (upAgain) return new String[]{"OK", detail.toString()};
         }
-        return new String[]{"OK", detail.toString()};
+        return new String[]{"FAILED", detail.append("|error=ap_not_up").toString()};
     }
 
     /** 按参数类型找到与配置同型的那一个 `startSoftAp(...)`（安卓 11 起收 SoftApConfiguration，老系统收 WifiConfiguration）。 */
-    private static boolean startSoftAp(Object wifi, Object config) throws Exception {
+    private static Method findStartMethod(Object wifi, Object config) {
         for (Method method : wifi.getClass().getMethods()) {
             if (!"startSoftAp".equals(method.getName())) continue;
             Class<?>[] types = method.getParameterTypes();
             if (types.length != 1) continue;
             if (!types[0].getName().equals(config.getClass().getName())) continue;
-            method.invoke(wifi, config);
-            return true;
+            return method;
         }
-        return false;
+        return null;
+    }
+
+    /**
+     * 兜底开热点：`cmd wifi start-softap <名称> <open|wpa2> [口令]`。
+     * 名称与口令取自系统自己那份配置，不改任何一项，也不打进日志（日志里只有「开了/没开」）。
+     */
+    private static boolean startByCmd(Object config) {
+        try {
+            Object ssid = call(config, "getSsid");
+            if (isBlank(ssid)) return false;
+            Object passphrase = call(config, "getPassphrase");
+            Object security = call(config, "getSecurityType");
+            int type = security instanceof Integer ? (Integer) security : 1;
+            String output;
+            if (type == 0 || isBlank(passphrase)) {
+                output = exec("/system/bin/cmd", "wifi", "start-softap", ssid.toString(), "open");
+            } else {
+                output = exec("/system/bin/cmd", "wifi", "start-softap", ssid.toString(), "wpa2", passphrase.toString());
+            }
+            if (output == null) return false;
+            String text = output.toLowerCase();
+            return !text.contains("exception") && !text.contains("unknown") && !text.contains("usage");
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /**

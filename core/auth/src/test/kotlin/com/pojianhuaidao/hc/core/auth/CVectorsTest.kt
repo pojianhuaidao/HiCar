@@ -47,16 +47,22 @@ class CVectorsTest {
     private fun seed(scenario: String) = Vectors.string(Vectors.scenario(scenario), "carSeed")
 
     @Test
-    fun pinPairingLandsOnHandshakeSuccessSoReconnectSkipsCode() {
-        // 0.3.54：PIN 配对走到 END_SUCCESS 就当场落库，不等数据通道、也不等首帧视频。
-        // 下一次同一台手机起会话时直接按已配对处理——真机上「第二轮又弹一次码」就是这里漏的。
+    fun pinPairingLandsButStaysUntrustedUntilRealDeviceConfirm() {
+        // 0.3.54 起 PIN 配对走到 END_SUCCESS 就当场落库；0.3.55 起「写进库」与「免码可信」分成两件事：
+        // 记录照样写（诊断、备份都要），但没有真机确认时间（首帧视频）的那条记录不再冒充已配对。
+        // 12-18 真机：写完库热点没通、会话没跑完，手机侧没存下长期公钥，下一次本机按已配对发 TRUSTED_RECONNECT，
+        // 手机回 0x8080/17，车机再弹配对码，输完还是失败。
         val store = InMemoryTrustStore()
         val auth = KotlinAccessoryAuthenticator(carConfig(Synthetic.PIN), store, SequenceRandom(seed("pair")))
         replay(auth, Vectors.phoneMessages("pair"))
         assertTrue(auth.isFinished)
         assertEquals(1, store.snapshot().peers.size)
         val next = KotlinAccessoryAuthenticator(carConfig(Synthetic.PIN), store, SequenceRandom(seed("pair")))
-        assertTrue(next.peerTrusted)
+        assertEquals(false, next.peerTrusted)
+        // 真机确认（首帧视频）补上之后，同一台手机再起会话才免码。
+        auth.noteFirstVideoFrame()
+        val confirmed = KotlinAccessoryAuthenticator(carConfig(Synthetic.PIN), store, SequenceRandom(seed("pair")))
+        assertTrue(confirmed.peerTrusted)
         // 幂等：握手之后再确认一次不重复写库，也不把已有记录弄坏。
         assertEquals(false, auth.confirmPairing())
         assertEquals(1, store.snapshot().peers.size)

@@ -1,3 +1,14 @@
+## 0.3.55（直连收尾还热点 + 启动不再自动广播 + 免码门禁回到真机确认）
+
+现场日志：`hicar-diagnostics-20261218-122620.txt`（12:24:10～12:26:12，HiCar 0.3.54 release，车机 UNISOC uis7870sc_2h10_nosec）。
+
+- 修复（下一步就关掉热点再也不开）：12:24:36 走热点路线时「按原配置重开热点」失败，`stopSoftAp` 已经把车主的热点停掉，`startSoftAp(config)` 在这台车机上直接 `start_unsupported`，热点就此消失；12:24:42 改为直连组重来、12:25:54 拆掉直连组之后也没有任何把它开回来的动作。`SoftApRebuildMain` 现在先探测系统 wifi 服务有没有同型 `startSoftAp(config)`，没有就直接返回 `start_unsupported_precheck`，不先关热点；有但开不起来时用 `cmd wifi start-softap <ssid> <open|wpa2> [口令]` 兜底再试一次。`WirelessController.restoreHotspotAfterDirect()`：直连组收尾时按「自动打开车机热点」把热点开回来，只开不改（名称、口令、频段一律沿用系统那份），开成/失败都留日志。
+- 修复（还没点开始就收到广播）：0.3.54 及以前 `MainActivity.startDefaultScan()` 在界面一打开就 `wirelessStart.start(byUser = false)`，直接把 0x180F 广播发出去，手机端立刻弹连接提示。现在启动只摆好等待界面，不广播，等用户点「开始连接」。
+- 修复（回连失败、车机弹配对码、手机输了还是失败）：`KotlinAccessoryAuthenticator` 的免码门禁撤回 0.3.54 的「写过库就算已配对」，回到「有真机确认时间（`pairingVerifiedAt`）才算」。0.3.54 的放宽让第 2 次 PIN 配对写完库、但会话没跑完（热点没通、手机侧长期公钥没落盘）的记录被当成可信，第 5 次回连按 `TRUSTED_RECONNECT` 发出去，手机验不过本机证明回 `0x8080/errorCode=17`。写库保留（`pairingWrittenAt` 还用于诊断和提示），只是不再冒充可信。
+- 修复（配对码输完就失败）：`WirelessLayers` 关掉 `repairStalePairing`——17 之后不再保留连接等手机在同一轮改走输码。那条路上手机这轮的认证上下文已经作废，码输得进去、确认下来必然是 `NotTrusted`；旧记录该不该作废、补配对入口开不开由上层收尾决定（controller 的 17 分支照旧开 0x180F 广播）。
+- 测试：`CVectorsTest.pinPairingLandsOnHandshakeSuccessSoReconnectSkipsCode` 改为 `pinPairingLandsButStaysUntrustedUntilRealDeviceConfirm`，覆盖「写库了但没真机确认 → 不免码」以及「补上首帧确认后才免码」，幂等断言保留。
+- 未动：投屏编码/播放链路、热点读值来源、直连组建组流程、蓝牙协议细节。版本号升到 0.3.55。
+
 ## 0.3.54（PIN 配对当场落库免码回连 + 热点优先复用、不通当场改直连）
 - 修复：真机反馈「第二次连又弹一次配对码、输完还连不上」。根因是第一轮 PIN 配对的记录没落库——`KotlinAccessoryAuthenticator` 原本要等数据通道进入 / 晚到 AUTH_ACK / 首帧视频才 `confirmPairing()`，这段路上任何一环断掉，配对就等于没做。新增 `confirmPinPairingEarly()`：认证走到 `END_SUCCESS` 且本次是 PIN 配对（`pin != null`）时，当场 `confirmPairing()` 写库。免码门禁 `peerTrusted` 从「`verifiedAt` 非空」放宽到「写库时间非空」，只写过库、还没来首帧视频的记录也算已配对，可直接免码回连；手机侧拒绝仍走 `markReconnectPending` 待重配。路由改动：删掉 0.3.51 的 `hotspotModeKnownBroken` 永久降级（不再影响判定），热点读得到就优先复用，只有上次存下的兜底值不算「热点开着」、那时才直接走直连；热点这条路卡在「手机始终没连车机端口」时按端口等待 30 秒判定（认证已跑通按 12 秒），本次连接内切直连组重来一次，这个一次性开关不落盘、不跨会话、界面刷新不会吃掉它；等车主输配对码单独给 60 秒宽限，超了同样按热点不通处理。测试同步（`d6036c0`）：`:core:auth:test` 8 条断言仍按旧口径写导致 CI 打叉，本次只改测试预期——`CVectorsTest.pairedStore()` 与 `pinPairingMatchesCByteForByte` 去掉手工 `confirmPairing()` 改核对已落库，`HiCarAuthSessionTest` 三条改为「关认证子通道 / 进数据通道 / 晚到 ACK 都不再负责落库」且晚到 ACK 被 `feed` 直接忽略，`RoundTripTest` 改为承认握手成功时已尝试写库一次、晚到 ACK 不再重试也不报 `SAVE_LTPK_FAILED`，新增 `pinPairingLandsOnHandshakeSuccessSoReconnectSkipsCode` 覆盖免码回连。未动：投屏编码/播放链路、热点读值来源与直连组建组流程、0.3.53 WiFi 自动打开、0.3.50 ADB 分因与蓝牙误报修复。版本号升到 0.3.54。
 
