@@ -104,13 +104,14 @@ class HiCarAuthSessionTest {
         s.feed(bytes(handshake(true)))
         for (m in Vectors.phoneMessages("pair")) s.feed(bytes(phoneEnvelope(3, m)))
         assertTrue(s.isFinished)
-        // 实机上的顺序：手机先把认证子通道关掉（就是它在说“认证完事了”），关的这一刻不写记录。
+        // 实机上的顺序：手机先把认证子通道关掉（就是它在说“认证完事了”）。
+        // 0.3.54：握手成功那一刻已当场落库，关闭这一刻不再提示「配对记录还没写」。
         val closed = s.onConnectionClosed()
-        assertTrue(closed.any { it is HiCarAuthAction.Note && it.text.contains("配对记录还没写") })
-        assertEquals(0, store.snapshot().peers.size)
-        // 关完认证子通道，手机才来商量数据通道：到这一步它已经存了车机公钥，配对记录这时落库。
+        assertEquals(emptyList(), closed)
+        assertEquals(1, store.snapshot().peers.size)
+        // 关完认证子通道，手机才来商量数据通道：记录早写好了，这里不重复写、也不再多出提示。
         val entered = s.onDataChannelEntered()
-        assertTrue(entered.any { it is HiCarAuthAction.Note && it.text.contains("配对记录已写入") })
+        assertEquals(emptyList(), entered)
         assertEquals(1, store.snapshot().peers.size)
         // 关通道以后再补 ACK 也不作数（连接已经关了），但也别把已有记录弄坏。
         assertEquals(emptyList(), s.feed(bytes(phoneEnvelope(3, ackMessage()))))
@@ -139,10 +140,11 @@ class HiCarAuthSessionTest {
         s.feed(bytes(handshake(true)))
         for (m in Vectors.phoneMessages("pair")) s.feed(bytes(phoneEnvelope(3, m)))
         assertTrue(s.isFinished)
-        assertEquals(0, store.snapshot().peers.size)
-        // 手机接受车机给的数据通道、开始组网：到这一步它已经存了车机公钥，配对记录这时落库。
+        // 0.3.54：握手成功那一刻就落库，不再等数据通道。
+        assertEquals(1, store.snapshot().peers.size)
+        // 手机接受车机给的数据通道、开始组网：记录已经有了，这一步不重复写。
         val actions = s.onDataChannelEntered()
-        assertTrue(actions.any { it is HiCarAuthAction.Note && it.text.contains("配对记录已写入") })
+        assertEquals(emptyList(), actions)
         assertEquals(1, store.snapshot().peers.size)
         // 重发协商再来一遍不重复写、也不报错。
         assertEquals(emptyList(), s.onDataChannelEntered())
@@ -150,16 +152,16 @@ class HiCarAuthSessionTest {
     }
 
     @Test
-    fun lateAckAfterSuccessWritesPairing() {
+    fun lateAckAfterSuccessKeepsPairingAlreadyWritten() {
         val store = InMemoryTrustStore()
         val s = session(store, Vectors.string(Vectors.scenario("pair"), "carSeed"))
         s.feed(bytes(handshake(true)))
         for (m in Vectors.phoneMessages("pair")) s.feed(bytes(phoneEnvelope(3, m)))
         assertTrue(s.isFinished)
-        assertEquals(0, store.snapshot().peers.size)
-        // 交换阶段已经出了成功结果，手机随后补一条 AUTH_ACK：这时候才写配对记录。
-        val actions = s.feed(bytes(phoneEnvelope(3, ackMessage())))
-        assertTrue(actions.any { it is HiCarAuthAction.Note && it.text.contains("配对记录已写入") })
+        // 0.3.54：握手成功那一刻就落库，不再等这条晚到的 ACK。
+        assertEquals(1, store.snapshot().peers.size)
+        // 交换阶段已经出了成功结果，手机随后补一条 AUTH_ACK：记录早写好了，这条 ACK 静默忽略。
+        assertEquals(emptyList(), s.feed(bytes(phoneEnvelope(3, ackMessage()))))
         assertEquals(1, store.snapshot().peers.size)
         assertEquals(emptyList(), s.onConnectionClosed())
     }

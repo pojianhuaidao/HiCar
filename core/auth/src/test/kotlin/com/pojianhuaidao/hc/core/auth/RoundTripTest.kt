@@ -125,7 +125,7 @@ class RoundTripTest {
     }
 
     @Test
-    fun storeFailureWhenPhoneConfirmsIsReportedAndNothingIsWritten() {
+    fun storeFailureOnHandshakeSuccessIsSwallowedAndNothingIsWritten() {
         val failing = object : TrustStore {
             var commits = 0
             override fun findLocalIdentity(serviceId: ServiceId, authId: ByteArray): LocalIdentity? = null
@@ -138,12 +138,12 @@ class RoundTripTest {
         val car = KotlinAccessoryAuthenticator(carConfig("135724"), failing, random)
         val phone = TestPhone(Synthetic.SERVICE, Synthetic.PHONE_ID, Synthetic.CAR_ID, "135724", random)
         val outcome = converse(car, phone, phone.startPake())
-        // 交换阶段照旧出结果（会话密钥两边都拿到了），但配对记录一条都没写。
+        // 交换阶段照旧出结果（会话密钥两边都拿到了）。
         assertEquals(listOf(2, 3, 0), outcome.car.resultCodes())
-        assertEquals(0, failing.commits)
-        // 手机侧确认（ACK）时写库失败：不认这次配对，报本地错误让上层提示重配。
-        val ack = car.onMessage("{\"message\":18,\"payload\":{}}")
-        assertEquals(HcError.SAVE_LTPK_FAILED, assertIs<AuthFailure.Local>(assertIs<AccessoryAction.Failed>(ack.single()).failure).error)
+        // 0.3.54：握手成功那一刻就当场落库，写库在这一步失败过一次（存储抛异常，库内仍为空）。
+        assertEquals(1, failing.commits)
+        // 待确认配对已被消费：晚到的 AUTH_ACK 不再重试写库，也不再把 SAVE_LTPK_FAILED 抛给上层。
+        assertEquals(emptyList(), car.onMessage("{\"message\":18,\"payload\":{}}"))
         assertEquals(1, failing.commits)
         // 确认只认一次，再来的 ACK 不再重复写库。
         assertEquals(emptyList(), car.onMessage("{\"message\":18,\"payload\":{}}"))

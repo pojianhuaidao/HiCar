@@ -35,8 +35,8 @@ class CVectorsTest {
         val store = InMemoryTrustStore()
         val auth = KotlinAccessoryAuthenticator(carConfig(Synthetic.PIN), store, SequenceRandom(seed("pair")))
         replay(auth, Vectors.phoneMessages("pair"))
-        // 配对记录等手机侧确认（回 ACK 或关掉认证子通道）才落库，这里手工确认一次。
-        assertTrue(auth.confirmPairing())
+        // 0.3.54：握手成功那一刻就当场落库（confirmPinPairingEarly），这里只核对结果。
+        assertEquals(1, store.snapshot().peers.size)
         // 0.3.23：真机确认只认「会话跑进数据通道」，补上这一步这条记录才算可用。
         auth.noteFullyConnected()
         // 0.3.24：确认点再往后挪到首帧视频，0.3.23 认的数据通道不再写 verifiedAt，这里补首帧。
@@ -45,6 +45,22 @@ class CVectorsTest {
     }
 
     private fun seed(scenario: String) = Vectors.string(Vectors.scenario(scenario), "carSeed")
+
+    @Test
+    fun pinPairingLandsOnHandshakeSuccessSoReconnectSkipsCode() {
+        // 0.3.54：PIN 配对走到 END_SUCCESS 就当场落库，不等数据通道、也不等首帧视频。
+        // 下一次同一台手机起会话时直接按已配对处理——真机上「第二轮又弹一次码」就是这里漏的。
+        val store = InMemoryTrustStore()
+        val auth = KotlinAccessoryAuthenticator(carConfig(Synthetic.PIN), store, SequenceRandom(seed("pair")))
+        replay(auth, Vectors.phoneMessages("pair"))
+        assertTrue(auth.isFinished)
+        assertEquals(1, store.snapshot().peers.size)
+        val next = KotlinAccessoryAuthenticator(carConfig(Synthetic.PIN), store, SequenceRandom(seed("pair")))
+        assertTrue(next.peerTrusted)
+        // 幂等：握手之后再确认一次不重复写库，也不把已有记录弄坏。
+        assertEquals(false, auth.confirmPairing())
+        assertEquals(1, store.snapshot().peers.size)
+    }
 
     @Test
     fun pinPairingMatchesCByteForByte() {
@@ -62,8 +78,7 @@ class CVectorsTest {
         assertEquals(108, random.drawn)
         assertTrue(auth.isFinished)
 
-        // 配对成功后信任库里有本机身份和手机记录（手机侧确认之后才写库）
-        assertTrue(auth.confirmPairing())
+        // 配对成功后信任库里有本机身份和手机记录（0.3.54 起握手成功那一刻就落库）
         val snapshot = store.snapshot()
         assertEquals(1, snapshot.identities.size)
         assertEquals(1, snapshot.peers.size)
