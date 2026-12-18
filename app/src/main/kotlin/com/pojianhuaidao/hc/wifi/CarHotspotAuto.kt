@@ -84,6 +84,27 @@ class CarHotspotAuto(
     }
 
     /**
+     * 0.3.56：把被我们停掉的车机热点**还给车主**。
+     *
+     * 与 [open] 的区别只在收尾：打开成功后立刻交还（清掉 owner 和待关记号），HiCar 不再负责关它。
+     * 12-18 日志：连接前重开热点时 `stopSoftAp` 生效、`startSoftAp` 失败，车主原本开着的热点被关掉，
+     * 之后没人再打开 —— 车主退出投屏要自己进车机设置点一次。这里补开一次，且不能落成「下次连接开始时再关掉」
+     * （[recover] 是按待关记号补关的），否则等于换个时间又关一遍。
+     *
+     * 热点本来就开着时是 `ALREADY_ON`：什么都没改，也没有要交还的东西。
+     */
+    fun restore(id: Int, waitMillis: Long = OPEN_WAIT_MILLIS): AdbSwitchResult {
+        val result = open(id, waitMillis)
+        if (result == AdbSwitchResult.DONE) worker.execute {
+            if (owner != id) return@execute
+            owner = null
+            journal.pending = false
+            log("车机热点已打开并交还车主：这次不再由 HiCar 关掉")
+        }
+        return result
+    }
+
+    /**
      * 补关：上次打开了、还没关（应用中途退出，或者关一直没成功）就关掉。进程启动、开机或点火、每次开始无线连接时调。
      * [why] 只用于日志。
      */

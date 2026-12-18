@@ -1062,8 +1062,27 @@ class WirelessController(
      * 重开要经 shell 通道，[ShellSoftApRebuild] 只用车机已经授权过的钥匙（不弹「允许调试吗」，本应用不再申请调试授权）；
      * 要不要重开由「连接前重开一次车机热点」（[WirelessPreferences.carHotspotRebuild]）单独决定，与
      * 「自动打开车机热点」无关。这里只管把通道搭起来。
+     *
+     * 0.3.56：重开失败（不是「先探测发现没有 startSoftAp(config)」那种没动手的失败）就把这次连接标成
+     * 「热点可能已被我们停掉」，收尾时无条件补开（见 [restoreCarHotspot]）。
      */
-    private fun hotspotRebuild(): CarHotspotRebuild = ShellSoftApRebuild(app)
+    private fun hotspotRebuild(owner: Attempt): CarHotspotRebuild {
+        val shell = ShellSoftApRebuild(app)
+        return object : CarHotspotRebuild {
+            override fun rebuild(): String? {
+                val failure = shell.rebuild()
+                if (failure == null) return null
+                // 先探测再动手的失败：热点没被停，不用补开（见 SoftApRebuildMain 的 start_unsupported_precheck）。
+                if (failure.contains(PRECHECK_FAILURE)) {
+                    Log.i(TAG, "[${owner.id}] 这台车机不支持按原配置重开热点（$failure）：热点没动过，照样按现在开着的走")
+                    return failure
+                }
+                owner.hotspotMayBeOff = true
+                Log.w(TAG, "[${owner.id}] 重开车机热点没成（$failure）：热点可能已被停掉，收尾时补开")
+                return failure
+            }
+        }
+    }
 
     private fun granted(permission: String) =
         ContextCompat.checkSelfPermission(app, permission) == PackageManager.PERMISSION_GRANTED
@@ -1512,6 +1531,14 @@ class WirelessController(
         @Volatile
         var switchedToDirect = false
 
+        /**
+         * 0.3.56：这次连接里车机热点被我们自己停掉过（「连接前重开热点」先停后开、开没开回来）。
+         * 12-18 日志：`stopSoftAp` 生效、`startSoftAp` 失败，热点就此关掉，收尾没人管，车主退出后得自己进设置再点一次。
+         * 置了它就说明「车主原本开着的热点是被我们弄没的」，收尾必须补开，与「自动打开车机热点」设置无关。
+         */
+        @Volatile
+        var hotspotMayBeOff = false
+
         /** 0.3.54：连接串发出的时刻（elapsedRealtime），0 表示还没发。热点路线据此算「等了多久手机还没连端口」。 */
         @Volatile
         var infoSentAtElapsed = 0L
@@ -1569,7 +1596,7 @@ class WirelessController(
                     CarHotspot(
                         app, car, events,
                         if (carHotspotAutoOpen) hotspotSwitch(id) else null,
-                        if (carHotspotRebuild) hotspotRebuild() else null,
+                        if (carHotspotRebuild) hotspotRebuild(this@Attempt) else null,
                     ) {
                         Log.i(TAG, "[$id] 车机热点：$it")
                     }
@@ -2006,35 +2033,49 @@ class WirelessController(
         // 车主的原厂 HiCar 也连不上，只能重启车机。这里是一次连接收尾的唯一出口（含失败、超时、
         // 用户停止、服务被系统收回），所以恢复必须在这儿做。
         wifiRestore.onConnectionOver(userStopped = lastEndByUser)
-        restoreHotspotAfterDirect(current)
+        restoreCarHotspot(current)
         afterAttempt(current)
     }
 
     /**
-     * 0.3.55：直连组拆掉之后把车机热点还回去。
+     * 收尾把车机热点还回去：直连组拆掉之后、或者这次连接里我们把热点停掉过。
      *
-     * 12-18 日志：热点开着的时候切 WiFi 直连（热点路线不通自动切、车主手选直连都算），直连组一拆，
-     * 车机热点就再也没回来 —— [WifiRestore] 只管「车机 WiFi 开关」这一项，看不见热点，
-     * 车主退出直连后在手机上找不到车机的热点，只能自己进设置再点一次。
-     * 这里收尾时按「自动打开车机热点」补一次：只负责把热点开起来，名称、口令、频段一概不动（读系统现成的那份）。
+     * 12-18 日志两段证据：
+     * - 12:24:36 `stopSoftAp` 生效、`startSoftAp(config)` 失败（`start_unsupported`），热点当场关掉；
+     * - 12:25:54 直连组拆掉，之后日志里再没有任何「打开热点」的动作，车主退出后手机上找不到车机热点。
+     * [WifiRestore] 只管「车机 WiFi 开关」这一项，看不见热点，所以这里单独补。
+     *
+     * 0.3.55 只看「自动打开车机热点」设置就 return —— 车主自己开着的热点被我们停掉时这条根本不触发，等于没修。
+     * 0.3.56 改成：这次连接把热点停掉过（[Attempt.hotspotMayBeOff]），或者这次既走直连又启动过车机热点，
+     * 收尾就补开，不看设置。不满足这两条说明热点没被我们动过（纯直连时车机热点本来就关着），一律不碰 ——
+     * 连接结束反而给车主多开一个热点，同样是改环境。
+     * [CarHotspotAuto.open] 本身幂等：热点还开着就是 `ALREADY_ON`，不动名称、口令、频段，也不接管车主的热点。
      */
-    private fun restoreHotspotAfterDirect(current: Attempt) {
-        if (!current.directGroup) return
-        val auto = carHotspotAuto ?: return
-        if (!CarHotspotAutoPreferences(app).enabled) {
-            Log.i(TAG, "[${current.id}] 直连结束：没开「自动打开车机热点」，不碰热点")
+    private fun restoreCarHotspot(current: Attempt) {
+        val disturbed = current.hotspotMayBeOff || (current.directGroup && current.carHotspot != null)
+        if (!disturbed) return
+        val auto = carHotspotAuto
+        if (auto == null) {
+            Log.w(TAG, "[${current.id}] 收尾该补开车机热点，但应用里没有热点开关，补不了")
             return
         }
-        val result = runCatching { auto.open(current.id) }.getOrElse { return }
-        val failure = result.hotspotOpenFailure()
-        Log.i(
-            TAG,
-            if (failure == null) {
-                "[${current.id}] 直连结束：车机热点已按原配置重新打开"
-            } else {
-                "[${current.id}] 直连结束：重开车机热点失败（$failure），热点保持关闭"
-            },
-        )
+        val why = if (current.hotspotMayBeOff) "重开热点把热点停掉了" else "直连结束"
+        // 走 ADB 开热点要几秒，不挡收尾（收尾还要回空闲、退前台）。
+        thread(name = "HiCar-hotspot-restore-${current.id}", isDaemon = true) {
+            val result = runCatching { auto.restore(current.id) }.getOrElse { error ->
+                Log.w(TAG, "[${current.id}] $why：补开车机热点时出错（${error.javaClass.simpleName}: ${error.message}）")
+                return@thread
+            }
+            val failure = result.hotspotOpenFailure()
+            Log.i(
+                TAG,
+                if (failure == null) {
+                    "[${current.id}] $why：车机热点已开回来（$result，名称/口令/频段没动）"
+                } else {
+                    "[${current.id}] $why：车机热点没能开回来（$result／$failure），车主得自己在车机设置里打开"
+                },
+            )
+        }
     }
 
     /** 一次连接收尾之后：回到空闲（更新空闲说明、退出前台）。 */
@@ -2344,6 +2385,12 @@ class WirelessController(
     private companion object {
         /** 同一台手机两次车机主动回连之间至少隔这么久。 */
         const val RECONNECT_COOLDOWN_MS = 60_000L
+
+        /**
+         * 0.3.56：[ShellSoftApRebuild] 先探测、没动手就放弃时返回的那句原因里的标记
+         * （`start_unsupported_precheck`）。带这个标记说明热点没被停，收尾不用补开。
+         */
+        const val PRECHECK_FAILURE = "precheck"
 
         /** 车机主动回连时界面不在前台：带到前台后等这么久再拨（界面一般 1 秒内出来；出不来也照拨）。 */
         const val SURFACE_WAIT_MS = 1_500L
