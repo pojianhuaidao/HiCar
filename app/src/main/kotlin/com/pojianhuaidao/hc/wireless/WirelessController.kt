@@ -26,6 +26,7 @@ import com.pojianhuaidao.hc.connection.DisplayPlan
 import com.pojianhuaidao.hc.connection.VideoClarity
 import com.pojianhuaidao.hc.connection.withClarity
 import com.pojianhuaidao.hc.core.auth.AuthFailure
+import com.pojianhuaidao.hc.core.auth.AuthMode
 import com.pojianhuaidao.hc.core.auth.isPeerProofRejected
 import com.pojianhuaidao.hc.core.auth.isStalePairingRejected
 import com.pojianhuaidao.hc.core.common.identity.HostIdentity
@@ -917,7 +918,10 @@ class WirelessController(
         // 车主亲手点「开始」的时候，如果还读不到车机热点（车机没授权本应用调试），就趁人在车上让他
         // 在车机上点一次「允许调试吗」。点过之后这枚钥匙留在车机里，热点名/口令就能自动读到，往后不用再手填。
         // 用后台线程发起，不会卡住这次连接；热点已经读到过就不会再弹。
-        if (kind == Kind.MANUAL) CarHotspotAutoReader.warmUp(app, askApproval = true)
+        // 0.3.54：自动切直连组重来的那一趟不再请求「允许调试」授权（直连组不依赖车机热点）。
+        val askHotspotApproval = kind == Kind.MANUAL && !suppressHotspotApproval
+        suppressHotspotApproval = false
+        if (askHotspotApproval) CarHotspotAutoReader.warmUp(app, askApproval = true)
 
         // 车机现在叫什么，只认这一个值：二维码的 devicename 和连上后手机列表里的名字（认证应答 CAR_BRAND）都用它，
         // 两处不再各取各的，否则车主会看到扫码一个名、连上又一个名。
@@ -971,6 +975,8 @@ class WirelessController(
             Log.i(TAG, "第 ${attemptCounter + 1} 次无线连接没有可用无线方式：${route.reason}")
             return blocked(kind, WirelessNotice.StartFailed(route.reason), AutoHold.START_FAILED)
         }
+        // 0.3.54：这一次真按判定走了，把「本次改直连」的一次性开关收掉（判定本身只读不清，见 forceDirectOnce）。
+        if (route is WirelessRoute.Direct) wirelessPrefs.consumeForceDirectOnce()
         Log.i(TAG, "第 ${attemptCounter + 1} 次无线连接的无线方式判定：${route.describe()}")
         val directGroup = route is WirelessRoute.Direct
         val carHotspot: CarHotspotSettings? = (route as? WirelessRoute.Hotspot)?.settings
@@ -1036,6 +1042,8 @@ class WirelessController(
         manualAddRequested = false
         current.runner.start()
         watchTermination(current)
+        // 0.3.54：走车机自带热点时盯着「手机连端口」这一段，卡住就当场改直连（见 [startHotspotWatch]）。
+        startHotspotWatch(current)
     }
 
     /** 第 [id] 次连接用的「自动打开车机热点」：只关这次连接自己打开的。 */
@@ -1353,6 +1361,49 @@ class WirelessController(
         autoRetryPending = false
     }
 
+    /** 0.3.54：热点路线这次没通、要把直连组重来一次的那次连接（收尾后消费掉）。 */
+    @Volatile
+    private var directRetryForAttempt: Int = 0
+
+    /** 0.3.54：下一次 [begin] 不要再顺带请求车机「允许调试」（自动切直连重来时不打扰车主）。 */
+    @Volatile
+    private var suppressHotspotApproval: Boolean = false
+
+    /** 0.3.54：热点路线的「等了多久手机还没连端口」巡检任务（见 [startHotspotWatch]）。 */
+    @Volatile
+    private var hotspotWatch: Runnable? = null
+
+    /**
+     * 0.3.54：热点这条路这次没通（手机进了热点却始终没连车机端口），收尾后用直连组重来一次。
+     *
+     * 只在同一次「点开始」里发生，最多一次；车主自己按了停不重来；设置里钉死车机热点不重来。
+     * 这样车主点一下就能连上，不用自己去设置里切无线方式、也不用为了直连先把热点关掉。
+     */
+    private fun maybeRetryWithDirect(current: Attempt) {
+        if (directRetryForAttempt != current.id) return
+        directRetryForAttempt = 0
+        if (attempt != null) {
+            Log.i(TAG, "[${current.id}] 已经有新的连接在跑，不用直连组重来")
+            return
+        }
+        if (current.stopReason == StopReason.USER) {
+            Log.i(TAG, "[${current.id}] 车主自己停的，不用直连组重来")
+            return
+        }
+        if (!wirelessPrefs.forceDirectNextRoute()) {
+            Log.i(TAG, "[${current.id}] 设置里钉死了「车机自带热点」，不用直连组重来")
+            return
+        }
+        Log.i(TAG, "[${current.id}] ${DIRECT_RETRY_DELAY_MS} 毫秒后用直连组重来一次")
+        handler.postDelayed({
+            if (attempt == null) {
+                // 直连组不依赖车机热点：重来的这一趟不再弹「允许调试」，免得打断车主。
+                suppressHotspotApproval = true
+                begin(Kind.MANUAL)
+            }
+        }, DIRECT_RETRY_DELAY_MS)
+    }
+
     private fun setAutoHold(hold: AutoHold?) {
         apply(WirelessSignal.AutoHoldChanged(hold))
     }
@@ -1417,6 +1468,9 @@ class WirelessController(
 
         /** 车机休眠（熄火断电、黑屏过久）：停播、不再邀请手机。 */
         SLEEP,
+
+        /** 0.3.54：走车机自带热点时手机始终没连上端口，本次连接内改用直连组重来（见 [startHotspotWatch]）。 */
+        HOTSPOT_TIMEOUT,
     }
 
     private inner class Attempt(
@@ -1453,6 +1507,26 @@ class WirelessController(
         /** 手机真连上了车机的数据端口（进入 WiFi 握手）。连上过就不算「手机没连上端口」。 */
         @Volatile
         var phoneJoined = false
+
+        /** 0.3.54：热点这条路没通、已经改成直连组重来过（一次点按内只切一次，避免两条路来回撞）。 */
+        @Volatile
+        var switchedToDirect = false
+
+        /** 0.3.54：连接串发出的时刻（elapsedRealtime），0 表示还没发。热点路线据此算「等了多久手机还没连端口」。 */
+        @Volatile
+        var infoSentAtElapsed = 0L
+
+        /** 0.3.54：认证跑通的时刻（elapsedRealtime），0 表示还没跑通。认证通了却不进数据端口＝热点这条路卡住。 */
+        @Volatile
+        var authenticatedAtElapsed = 0L
+
+        /** 0.3.54：正在等车主在手机上输连接码。这时卡的是人，不计入「热点不通」的等待时间。 */
+        @Volatile
+        var pendingPinPairing = false
+
+        /** 0.3.54：开始等车主输连接码的时刻（elapsedRealtime），0 表示没在等。等太久也要切直连，见 HOTSPOT_PIN_WAIT_MS。 */
+        @Volatile
+        var pinPairingAtElapsed = 0L
 
         /** 这次连的手机的蓝牙地址：主动回连时是拨的那台，扫码时手机经蓝牙连上来才知道；投屏开始后记进「连成功过的手机」。 */
         var phoneAddress: String? = reconnect?.address
@@ -1622,7 +1696,11 @@ class WirelessController(
         // 结束原因按发生的先后记，不等调度线程排到。
         if (event is WirelessEvent.Ended) current.causes.onSessionEnded(event.reason)
         // 0.3.52：连接串已下发＝走到「等手机连上端口」这一步。后面手机一直没连上来，就是这条路不通。
-        if (event is WirelessEvent.ConnectionInfoSent) current.infoSent = true
+        if (event is WirelessEvent.ConnectionInfoSent) {
+            current.infoSent = true
+            // 0.3.54：记下时刻，供 [startHotspotWatch] 判断热点这条路等了多久。
+            if (current.infoSentAtElapsed == 0L) current.infoSentAtElapsed = SystemClock.elapsedRealtime()
+        }
         post {
             if (current !== attempt || current.finished) return@post
             when (event) {
@@ -1672,9 +1750,18 @@ class WirelessController(
         wirelessPrefs.recordHotspotJoinFailure()
         Log.i(
             TAG,
-            "[${current.id}] 热点模式卡在「手机进了热点但没连车机端口」（$why）：" +
-                "已记下，下次无线方式自动判定改走直连组",
+            "[${current.id}] 热点模式卡在「手机进了热点但没连车机端口」（$why）：已记下留痕",
         )
+        // 0.3.54：热点这条路这次没通，就当场兜一次——收尾后用直连组重来，车主不用自己去切无线方式。
+        // 实车 12-13/12-14/12-16/12-17 都是这个形态：热点卡在等手机连端口，直连组立刻能投屏。
+        // 一次点按内只切一次（[Attempt.switchedToDirect]），避免热点、直连两条路来回撞。
+        if (current.switchedToDirect) {
+            Log.i(TAG, "[${current.id}] 热点、直连两条路这次都没通，不再自动重来，等车主处理")
+            return
+        }
+        current.switchedToDirect = true
+        directRetryForAttempt = current.id
+        Log.i(TAG, "[${current.id}] 本次连接内改用直连组重来一次（只影响这一次，下次热点开着还是优先走热点）")
     }
 
     /** 广播的情况（调度线程上，ReconnectBeacon 回调）。 */
@@ -1723,9 +1810,20 @@ class WirelessController(
             // 认证跑通（首次配对或免码回连）：记进设置里的「已连接设备」。
             is SessionEvent.Authenticated -> {
                 current.peerAuthId = event.peerAuthId
+                // 0.3.54：认证跑通却迟迟不进数据端口，是热点这条路在本车固件上最常见的卡点（见 [startHotspotWatch]）。
+                current.authenticatedAtElapsed = SystemClock.elapsedRealtime()
+                current.pendingPinPairing = false
                 recordPeerConnected(current, event.peerAuthId)
                 // 0.3.22：认证已经跑通，上一轮失败时自动开的补配对入口就可以收了（广播一直开着会让手机反复看到可配对设备）。
                 closeAutoLePairing("认证已跑通")
+            }
+            // 0.3.54：正在等车主在手机上输连接码——这时卡的是人，不计入「热点不通」的等待（[startHotspotWatch]）。
+            is SessionEvent.AuthStarted -> {
+                current.pendingPinPairing = event.mode == AuthMode.PIN_PAIRING
+                // 0.3.54：等车主输码要计时，等太久也要放行到「热点不通」的判断里去（见 HOTSPOT_PIN_WAIT_MS）。
+                if (current.pendingPinPairing && current.pinPairingAtElapsed == 0L) {
+                    current.pinPairingAtElapsed = SystemClock.elapsedRealtime()
+                }
             }
             is SessionEvent.VideoNegotiated -> {
                 current.touchNegotiated = event.video.touchInput
@@ -1770,6 +1868,72 @@ class WirelessController(
         }
     }
 
+    /**
+     * 0.3.54：热点这条路走不通时，别让车主一直干等。
+     *
+     * 实车日志（2026-12-17 20:25~20:26）上是这么卡的：认证跑通了、连接串也发下去了，手机却始终没连上车机端口，
+     * 界面停在「等手机连进来」，最后是车主自己按停止。这里按时间兜底——走车机自带热点、连接串已发、
+     * 手机一直没连端口（或者认证跑通后又等了一会），就按「热点这条路不通」收尾，
+     * 由 [maybeRetryWithDirect] 用直连组在同一次点按里重来一次。
+     *
+     * 等车主输连接码的时候不算（[Attempt.pendingPinPairing]）：那时卡的是人，不是热点。
+     */
+    private fun startHotspotWatch(current: Attempt) {
+        cancelHotspotWatch()
+        val step = object : Runnable {
+            override fun run() {
+                hotspotWatch = null
+                if (current !== attempt || current.finished || current.tearingDown) return
+                if (current.carHotspot == null || current.projected || current.phoneJoined) return
+                if (current.switchedToDirect) return
+                val now = SystemClock.elapsedRealtime()
+                // 正在等车主输配对码：这段不算热点不通（手机上可能在忙），但也不能无限等——等过一个上限
+                // 还没输完，就当这次热点路线也没走通，照样切直连重来。
+                val pinWaited = if (current.pinPairingAtElapsed > 0L) now - current.pinPairingAtElapsed else 0L
+                val pinStuck = current.pendingPinPairing && pinWaited >= HOTSPOT_PIN_WAIT_MS
+                if (current.pendingPinPairing && !pinStuck) {
+                    hotspotWatch = this
+                    handler.postDelayed(this, HOTSPOT_WATCH_STEP_MS)
+                    return
+                }
+                val sinceInfo = if (current.infoSentAtElapsed > 0L) now - current.infoSentAtElapsed else -1L
+                val sinceAuth = if (current.authenticatedAtElapsed > 0L) now - current.authenticatedAtElapsed else -1L
+                val stuckByAuth = sinceAuth >= HOTSPOT_PORT_WAIT_AFTER_AUTH_MS
+                val stuckByInfo = sinceInfo >= HOTSPOT_PORT_WAIT_MS
+                if (!stuckByAuth && !stuckByInfo && !pinStuck) {
+                    hotspotWatch = this
+                    handler.postDelayed(this, HOTSPOT_WATCH_STEP_MS)
+                    return
+                }
+                val detail = buildString {
+                    if (pinStuck) append("在等车主输配对码 ${pinWaited / 1000} 秒没输完")
+                    if (pinStuck && (stuckByAuth || stuckByInfo)) append("、")
+                    if (stuckByAuth) append("认证已跑通 ${sinceAuth / 1000} 秒")
+                    if (stuckByAuth && stuckByInfo) append("、")
+                    if (stuckByInfo) append("连接串已发 ${sinceInfo / 1000} 秒")
+                }
+                Log.w(
+                    TAG,
+                    "[${current.id}] 热点这条路不通：$detail，手机始终没连上车机端口" +
+                        "（走的是车机自带热点，${current.carHotspot?.band?.label}）：本次连接内改用直连组重来一次",
+                )
+                current.switchedToDirect = true
+                directRetryForAttempt = current.id
+                // 车主能看懂的一句话：这条连接自己会切直连重来，不用他手动改设置。
+                current.causes.onFailure("走车机热点时手机始终没连上车机，已自动改用 WiFi 直连重来一次")
+                current.stopReason = StopReason.HOTSPOT_TIMEOUT
+                teardown(current)
+            }
+        }
+        hotspotWatch = step
+        handler.postDelayed(step, HOTSPOT_WATCH_STEP_MS)
+    }
+
+    private fun cancelHotspotWatch() {
+        hotspotWatch?.let { handler.removeCallbacks(it) }
+        hotspotWatch = null
+    }
+
     /** 执行器意外退出（不会有 Ended 事件）时也要能收尾：另开一个线程等它结束。 */
     private fun watchTermination(current: Attempt) {
         thread(name = "HiCar-WirelessWatch-${current.id}", isDaemon = true) {
@@ -1802,6 +1966,7 @@ class WirelessController(
     private fun teardown(current: Attempt) {
         if (current.tearingDown) return
         current.tearingDown = true
+        cancelHotspotWatch()
         current.inputReady = false
         MediaKeys.gone(current.keys)
         // 0. 先停广播：收尾可能要几秒，别让手机这时再按广播连过来。
@@ -1925,6 +2090,8 @@ class WirelessController(
             Log.i(TAG, "配对记录对不上：" + reason.failure + "（Peer(17)=手机拒了本机证明；NotTrusted=本机没有这台手机的记录、手机侧还留着它）→ 改走输码/扫码重配")
             Log.i(TAG, "补配对入口打开后界面提示：${pairingHintFact(staleByReason = true)}")
         }
+        // 0.3.54：走热点这条路、手机始终没连上车机端口的，收尾后用直连组重来一次（见 [noteRouteOutcome]）。
+        maybeRetryWithDirect(current)
     }
 
     /** 0.3.43：17 冷却还剩多少毫秒，0 表示没在冷却。 */
@@ -2152,6 +2319,42 @@ class WirelessController(
 
         /** 车机主动回连时界面不在前台：带到前台后等这么久再拨（界面一般 1 秒内出来；出不来也照拨）。 */
         const val SURFACE_WAIT_MS = 1_500L
+
+        /**
+         * 0.3.54：热点这条路没通、改用直连组重来前等这么久。
+         *
+         * 收尾要拆热点/广播，立刻重建组容易跟上一轮的拆除撞上；1.2 秒够上一轮收干净，车主也不会觉得卡。
+         */
+        const val DIRECT_RETRY_DELAY_MS = 1_200L
+
+        /**
+         * 0.3.54：巡检间隔（见 [startHotspotWatch]）。2 秒一次够及时，又不至于频繁占调度线程。
+         */
+        const val HOTSPOT_WATCH_STEP_MS = 2_000L
+
+        /**
+         * 0.3.54：走车机自带热点时，连接串发出去多久还没手机连端口，就判这条路不通。
+         *
+         * 取 30 秒：实车日志里手机进热点后 3~5 秒就该连端口，超过 10 秒基本就是不通；
+         * 但车主可能在这期间手忙脚乱（手机上确认、切页面），留够余量再判，免得把慢的当不通。
+         */
+        const val HOTSPOT_PORT_WAIT_MS = 30_000L
+
+        /**
+         * 0.3.54：认证已经跑通、连接串也发了，再等多久没手机连端口就判这条路不通。
+         *
+         * 认证通过说明手机已经进了热点、控制面也通了，正常 1~2 秒就该连数据端口；
+         * 实车 12-17 20:25 那次认证通过后一直没连上，等到 12 秒已经明确是不通。
+         */
+        const val HOTSPOT_PORT_WAIT_AFTER_AUTH_MS = 12_000L
+
+        /**
+         * 0.3.54：等车主在手机上输连接码最多等多久，超了也按「热点这条路没走通」处理。
+         *
+         * 车主亲手操作要时间，但这次连接不能无限挂着 —— 手机上弹了码却没连上（12-17 第二次连接就是这样），
+         * 界面上只剩「等手机连进来」，车主既不知道还要等多久，也不会自己切直连。60 秒够慢的人输完。
+         */
+        const val HOTSPOT_PIN_WAIT_MS = 60_000L
 
         const val TAG = "HiCar-Wireless"
 

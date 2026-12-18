@@ -165,18 +165,21 @@ class KotlinAccessoryAuthenticator(
         )
         identity = ensured.identity
         identityNew = ensured.created
-        // 0.3.23：能免码回连的配对记录必须“真机确认过”（verifiedAt 非空）。
-        // 只写过库、没被真机确认的记录不再算可用，直接落 PIN / 二维码+配对码那条路。
+        // 0.3.23 起免码回连要看配对时间戳，0.3.54 的判定见下面 verifiedPeer（写库时间非空即可）。
         val peerVerifiedAt = runCatching { trustStore.pairingVerifiedAt(serviceId, peerId) }.getOrNull()
         val peerWrittenAt = runCatching { trustStore.pairingWrittenAt(serviceId, peerId) }.getOrNull()
+        // 0.3.54：只写过库、还没等到首帧视频的记录也算已配对，可以直接免码回连。
+        // 12-17 实车：PIN 配对之后 WiFi 一直没连上，首帧视频永远不来，verifiedAt 就永远是空 ——
+        // 结果每次连都重新弹配对码。手机拒绝（验签失败那类 17）时会 markReconnectPending，
+        // 下次 init 按未信任处理，所以放宽门槛不会把「记录脏了」的死循环带回来。
         val verifiedPeer = trustStore.findPeer(serviceId, peerId)
-            ?.takeIf { !peerReconnectPending && peerVerifiedAt != null }
+            ?.takeIf { !peerReconnectPending && (peerVerifiedAt != null || peerWrittenAt != null) }
         trustedPeer = verifiedPeer
         peerTrusted = verifiedPeer != null
         pairingNote = when {
             verifiedPeer != null -> null
             peerReconnectPending -> "本机有这台手机的配对记录，但已按待重配处理"
-            peerWrittenAt != null -> "本机有这台手机的配对记录，但没被真机确认过（verifiedAt 为空），本次按未配对处理"
+            peerWrittenAt != null -> "本机有这台手机的配对记录（写过库，真机确认时间等首帧视频补），本次按已配对处理"
             else -> null
         }
     }
@@ -599,6 +602,26 @@ class KotlinAccessoryAuthenticator(
     override val hasPendingPairing: Boolean get() = pendingPairing != null
 
     /**
+     * 0.3.54：PIN 配对当场落库。
+     *
+     * 为什么不再等数据通道：12-17 实车日志里，车主第二次连时手机弹了配对码、也验过了，但热点那条路
+     * 始终没把手机连上车机端口 —— 数据通道永远建立不起来，配对记录就一直没写库，于是**每次连都要再输一遍码**。
+     * 车主亲手输码成功时，手机侧必然已经把车机公钥存下（PIN 就是人工确认），这时候落库不会再重现 0.3.23 的
+     * `errorCode=17`；万一真被拒，[confirmPairing] 会把记录压成「待重配」，下次按未配对处理，不会卡在脏记录上。
+     *
+     * 真机确认时间照旧只在首帧视频后写（[noteFirstVideoFrame]），这里只写「记录已写下」。
+     */
+    private fun confirmPinPairingEarly() {
+        if (pendingPairing == null) return
+        val confirmed = runCatching { confirmPairing() }.getOrDefault(false)
+        pairingNote = (pairingNote ?: if (confirmed) "本次配对已写库" else "本次配对没写进库") +
+            "；PIN 配对已完成（手机已验码并交换公钥），真机确认待首帧视频"
+        AuthDiagnostics.emit(
+            "PIN 配对落库：${if (confirmed) "已写入" else "写入失败"}；${pairingDetail ?: "无细节"}"
+        )
+    }
+
+    /**
      * 把待确认的配对结果写库，返回是否真的写了。
      *
      * 调用点有两处，都发生在「手机已经把车机公钥存下来」之后：
@@ -728,6 +751,9 @@ class KotlinAccessoryAuthenticator(
             mapped
         }
         if (result == HcResult.END_SUCCESS) {
+            // 0.3.54：PIN 配对（车主亲手输了连接码）走到这里，手机已经验完码、也交换了公钥，就当场落库，
+            // 不再等数据通道 —— 热点没连上时它永远不来，配对记录就一直空着，每次连都要再输一遍码。
+            if (pin != null) confirmPinPairingEarly()
             val key = sessionKey
             sessionKey = null
             // 0.3.43：STS/PAKE 一成功就把这次会话的材料固化下来（指纹与参数，不落密钥本体）。

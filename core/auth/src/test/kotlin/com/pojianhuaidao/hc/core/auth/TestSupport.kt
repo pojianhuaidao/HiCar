@@ -291,10 +291,13 @@ internal fun phoneEnvelope(operType: Int, data: String, version: String = "P_0@0
 private const val VERIFIED_STAMP = 1_700_000_000_000L
 
 /**
- * 0.3.23：可用配对记录要求「真机确认时间」非空，只有写库时间、没被真机确认过的记录不再免码回连。
+ * 「重启」类用例把「重启前已配对过」的时间戳补回来。
+ *
+ * 0.3.54 起免码门禁放宽到「写库时间非空即可」（PIN 配对当场落库，真机确认时间仍等首帧视频补），
+ * 这里仍把两个时间都补上，保持和真机 FileTrustStore 的 pairing-meta.txt 一致。
  *
  * 内存测试替身的快照（[TrustStoreSnapshot]）不带配对时间戳，真机那边由 FileTrustStore 的
- * pairing-meta.txt 单独落盘，所以「重启」类用例要用这个把「重启前已真机确认过」补回来。
+ * pairing-meta.txt 单独落盘。
  */
 internal fun InMemoryTrustStore.markAllPairsVerified(): InMemoryTrustStore {
     for (peer in snapshot().peers) {

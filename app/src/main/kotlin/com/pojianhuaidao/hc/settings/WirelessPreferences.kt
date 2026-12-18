@@ -7,6 +7,7 @@ import com.pojianhuaidao.hc.platform.wifi.CarHotspotSettings
 import com.pojianhuaidao.hc.platform.wifi.DirectGroupRules
 import com.pojianhuaidao.hc.platform.wifi.LocalHotspotOwner
 import com.pojianhuaidao.hc.platform.wifi.ShellHotspotHolder
+import com.pojianhuaidao.hc.platform.wifi.SoftApConfigReader
 import com.pojianhuaidao.hc.platform.wifi.LocalHotspotRules
 import com.pojianhuaidao.hc.platform.wifi.WifiBand
 import com.pojianhuaidao.hc.platform.wifi.WifiStatus
@@ -89,24 +90,24 @@ class WirelessPreferences(context: Context) {
             logWirelessVerdict(direct = true, hotspotName = null, note = "手动选了直连组，不进热点判定")
             return WirelessRoute.Direct("设置里手动选了 WiFi 直连组")
         }
+        // 0.3.54：热点路线卡在「手机没连上车机端口」后，本次连接内改用直连组重来一次。
+        // 只在紧接着的那一次连接里生效，不落盘、不跨会话（见 [forceDirectNextRoute]）。
+        // 标记不在这里清：判定会被界面刷新等地方反复调用（[usesWifiDirect]），在这里清会被提前吃掉，
+        // 真正的连接反倒又走回热点。清标记由拿到路线的那一方做（[consumeForceDirectOnce]）。
+        if (mode == WirelessRouteMode.AUTO && forceDirectOnce) {
+            logWirelessVerdict(
+                direct = true,
+                hotspotName = null,
+                note = "本次热点路线卡在手机没连车机端口，本次连接内改用直连组重来一次",
+            )
+            return WirelessRoute.Direct("本次热点路线没通（手机进了热点但不连车机端口），改用直连组重来一次")
+        }
         val hotspot = detectCarHotspot()
         if (hotspot != null) {
-            // 0.3.51：自动判定不再无脑优先车机热点。实车三天日志（12-13、12-14、12-16）里，热点这条路
-            // 每次都是「手机已进热点、始终不连车机端口」，同一天改走直连组立刻投屏；以前 AUTO 见到热点
-            // 就选它，等于每次都往不通的那条路上撞。上一次热点模式在这步失败过，就先走直连组。
-            if (mode == WirelessRouteMode.AUTO && hotspotModeKnownBroken) {
-                // 0.3.52 这里曾写成「直连组不依赖车机 WiFi 开关」，还据此删掉了原有的 WiFi 门槛。判断是错的：
-                // 12-17 07:40 那次直连组建起来之前，是车主自己手动在车机设置里打开了 WiFi（07:40:13 判定时
-                // WiFi=关，07:40:25 建组前才开）。直连组要 WiFi 开才建得起来，这点见 WifiDirectGroup.waitWifiOn。
-                // 0.3.53 起不靠这个判定兜，改成建组前 WiFi 关着就自己打开（只动开关，日志留痕），
-                // 车主点一下连接就行，不用再去设置里点 WiFi、也不用手动切无线方式。
-                logWirelessVerdict(
-                    direct = true,
-                    hotspotName = hotspot.networkName,
-                    note = "上次热点模式卡在手机没连车机端口，这次自动改走直连组（建组前 WiFi 关着会自动打开）",
-                )
-                return WirelessRoute.Direct("车机热点上次没连通（手机进了热点但不连车机端口），这次自动改走直连组")
-            }
+            // 0.3.54：热点开着就优先复用现成热点——车主现场的选择优先。
+            // 0.3.51 曾按「上一次热点没连通」自动改走直连组，但那个记号一旦写下就一直留着（0.3.52 又把
+            // 熄火/锁车打断也算成热点不通），结果热点这条路被永久降级，跟车主「热点开着优先复用」的要求相反。
+            // 现在改回：热点读得到就用热点；热点这次真没通，由本次连接内切直连组兜（见上面的 [forceDirectOnce]）。
             logWirelessVerdict(
                 direct = false,
                 hotspotName = hotspot.networkName,
@@ -273,6 +274,14 @@ class WirelessPreferences(context: Context) {
             CarHotspotAutoReader.warmUp(appContext)
             return null
         }
+        // 0.3.54：兜底值只证明「上次读到过车机热点」，不能证明这次热点开着。车主定的规则是
+        // 「热点开着优先复用现成热点，热点没开走直连」，所以只凭兜底值不选热点路线 ——
+        // 否则热点关着也照样走热点（0.3.53 第 1 次连接就是这样，WiFi 关着还去建热点组）。
+        if (auto.source == SoftApConfigReader.Source.LAST_GOOD) {
+            Log.i(HOTSPOT_TAG, "车机热点只有上次存下的兜底值（没有活证据说明这次开着），本次不选热点路线")
+            CarHotspotAutoReader.warmUp(appContext)
+            return null
+        }
         return CarHotspotSettings(
             auto.networkName,
             auto.passphrase,
@@ -357,12 +366,45 @@ class WirelessPreferences(context: Context) {
             if (value <= 0L) remove(KEY_HOTSPOT_JOIN_FAILED_AT) else putLong(KEY_HOTSPOT_JOIN_FAILED_AT, value)
         }
 
-    /** 自动判定要不要因为上一次热点模式没连上而改走直连组。手动选的热点模式不受影响。 */
+    /**
+     * 上一次热点模式是不是卡在「手机没连车机端口」。
+     *
+     * 0.3.54 起只用于界面说明与诊断留痕：判定路由不再看它——热点开着就优先复用现成热点，
+     * 热点这次真没通，由本次连接内的 [forceDirectNextRoute] 切直连组兜一次。
+     */
     val hotspotModeKnownBroken: Boolean get() = hotspotJoinFailureAt > 0L
 
-    /** 热点模式卡在「手机没连车机端口」：记下时间，AUTO 下次改走直连组。 */
+    /** 热点模式卡在「手机没连车机端口」：记下时间（只留痕，不再影响路由）。 */
     fun recordHotspotJoinFailure(nowMillis: Long = System.currentTimeMillis()) {
         hotspotJoinFailureAt = nowMillis
+    }
+
+    /** 0.3.54：本次连接内改用直连组重来一次的一次性开关：消费即失效，不落盘、不跨会话。 */
+    @Volatile
+    private var forceDirectOnce: Boolean = false
+
+    /**
+     * 0.3.54：让紧接着的那一次连接改走直连组。
+     *
+     * 用于「走的是车机热点、手机进了热点却始终没连上车机数据端口」：收尾后用直连组重来一次，
+     * 车主点一下就能连上，不用自己切无线方式。与 [hotspotModeKnownBroken] 的区别是它只影响这一次，
+     * 不会把热点这条路永久降级——下次开始连接，热点开着还是优先走热点。
+     *
+     * 车主在设置里手动钉死「车机自带热点」时不接受，返回 false。
+     */
+    fun forceDirectNextRoute(): Boolean {
+        if (routeMode == WirelessRouteMode.HOTSPOT) return false
+        forceDirectOnce = true
+        return true
+    }
+
+    /**
+     * 0.3.54：一次性直连已经被真正用掉了（拿到路线、真开始连的那一方调用）。
+     *
+     * [resolveRoute] 只读不清，界面刷新反复判定也不会把标记吃掉；清标记落在这里，见 [forceDirectOnce]。
+     */
+    fun consumeForceDirectOnce() {
+        forceDirectOnce = false
     }
 
     /** 热点模式真投屏成功过：清掉记号，恢复「读得到热点就用热点」。 */
