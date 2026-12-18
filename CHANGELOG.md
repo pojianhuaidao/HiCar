@@ -1,3 +1,9 @@
+## 0.3.54（PIN 配对当场落库免码回连 + 热点优先复用、不通当场改直连）
+- 修复：真机反馈「第二次连又弹一次配对码、输完还连不上」。根因是第一轮 PIN 配对的记录没落库——`KotlinAccessoryAuthenticator` 原本要等数据通道进入 / 晚到 AUTH_ACK / 首帧视频才 `confirmPairing()`，这段路上任何一环断掉，配对就等于没做。新增 `confirmPinPairingEarly()`：认证走到 `END_SUCCESS` 且本次是 PIN 配对（`pin != null`）时，当场 `confirmPairing()` 写库。免码门禁 `peerTrusted` 从「`verifiedAt` 非空」放宽到「写库时间非空」，只写过库、还没来首帧视频的记录也算已配对，可直接免码回连；手机侧拒绝仍走 `markReconnectPending` 待重配。路由改动：删掉 0.3.51 的 `hotspotModeKnownBroken` 永久降级（不再影响判定），热点读得到就优先复用，只有上次存下的兜底值不算「热点开着」、那时才直接走直连；热点这条路卡在「手机始终没连车机端口」时按端口等待 30 秒判定（认证已跑通按 12 秒），本次连接内切直连组重来一次，这个一次性开关不落盘、不跨会话、界面刷新不会吃掉它；等车主输配对码单独给 60 秒宽限，超了同样按热点不通处理。测试同步（`d6036c0`）：`:core:auth:test` 8 条断言仍按旧口径写导致 CI 打叉，本次只改测试预期——`CVectorsTest.pairedStore()` 与 `pinPairingMatchesCByteForByte` 去掉手工 `confirmPairing()` 改核对已落库，`HiCarAuthSessionTest` 三条改为「关认证子通道 / 进数据通道 / 晚到 ACK 都不再负责落库」且晚到 ACK 被 `feed` 直接忽略，`RoundTripTest` 改为承认握手成功时已尝试写库一次、晚到 ACK 不再重试也不报 `SAVE_LTPK_FAILED`，新增 `pinPairingLandsOnHandshakeSuccessSoReconnectSkipsCode` 覆盖免码回连。未动：投屏编码/播放链路、热点读值来源与直连组建组流程、0.3.53 WiFi 自动打开、0.3.50 ADB 分因与蓝牙误报修复。版本号升到 0.3.54。
+
+## 0.3.53（建直连组前车机 WiFi 关着由本机自动打开并全程留痕）
+- 改进：0.3.52 已把「直连组不依赖车机 WiFi 开关」的判定门槛删掉，但车主遇到 WiFi 关着时仍要自己去开。新增 `ShellWifiSwitch`（tag `HiCar-WifiSwitch`）：建直连组前若读到的开关是关的，用 shell 身份自己打开；开关状态靠 `settings` 的 `wifi_on`、`cmd wifi status`、`wpa_supplicant` 在跑三路判断，打开过程与判读结果逐行写日志；输出含 `Permission denial` / `SecurityException` 时明确记「车机系统不让 shell 身份改 WiFi 开关」。`WifiDirectGroup.waitWifiOn` 配合等待开关真正生效；热点与 WiFi 都没开时按「这次不连」并说明原因。路由仍按 0.3.52 的判定链。
+
 ## 0.3.52（热点不通的记号真正落得下来 + 直连组不再被 WiFi 开关卡住）
 - 修复（0.3.51 的自动改道在实车上一次都没触发）：现场日志 `hicar-diagnostics-20261217-074058.txt` 里
   07:38～07:40 共有 4 次连接，前 3 次走车机自带热点：前两次都发了连接串（端口 36873 / 45797）、
