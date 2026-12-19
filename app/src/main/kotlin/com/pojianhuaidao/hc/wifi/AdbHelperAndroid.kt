@@ -91,7 +91,9 @@ internal class LocalAdbRunner(context: Context, private val helper: AdbHelper, p
             when (client.connect(mayAsk)) {
                 AdbClient.Access.READY -> {
                     socket.soTimeout = COMMAND_TIMEOUT_MS
-                    helper.parse(client.shell(helper.line(app.applicationInfo.sourceDir, command)))
+                    val output = client.shell(helper.line(app.applicationInfo.sourceDir, command))
+                    helper.foundLine(output)?.let { Log.i(tag, "小程序回话：${it.take(400)}") }
+                    helper.parse(output)
                 }
                 AdbClient.Access.NOT_APPROVED -> AdbSwitchResult.NOT_APPROVED
                 AdbClient.Access.TLS_ONLY -> AdbSwitchResult.TLS_ONLY

@@ -61,10 +61,13 @@ class KotlinAccessoryAuthenticator(
     private val trustStore: TrustStore,
     private val random: SecureRandom,
     /**
-     * 0.3.48：手机回 0x8080/errorCode=17（判定本机证明无效）时，是否当场把车机侧这台手机的旧记录删掉。
+     * 0.3.48：手机回 0x8080/errorCode=17（判定本机证明无效）时，是否允许把车机侧这台手机的旧记录删掉。
      *
-     * 只在无线链路开启（那里的会话层会立刻在同一连接上等手机改走输码，删了才有意义）；
-     * 有线保持 false，仍按老行为只标待重配，避免把有线链路的行为一起改掉。
+     * 只在无线链路开启；有线保持 false，仍按老行为只标待重配，避免把有线链路的行为一起改掉。
+     *
+     * 0.3.58：开启后也只删「从没被真机确认过」的记录（[TrustStore.pairingVerifiedAt] 为空）。
+     * 被真机确认过的记录一律保留，只标待重配——两者在免码门禁上等价（peerTrusted = 有记录 && 不在待重配），
+     * 但保留的那条还能让「已连接设备」和诊断头部看出这台手机连过、确认过多久。
      */
     private val dropStaleRecordOnReject: Boolean = false,
 ) : AccessoryAuthenticator {
@@ -259,15 +262,20 @@ class KotlinAccessoryAuthenticator(
                 // 标不标得上都不改本次的错误上报：写盘失败就下次照旧被拒，不影响本轮。
                 // 0.3.48：手机明确回了 17（它按 authId 验不过本机这份证明）时，原厂的做法是当场让车机侧这条
                 // 旧记录失效，于是手机删掉车机之后能立刻重新走验证码配对，不会被 0x8080 挡在门外。
-                // 这里照做：先真删这条记录（连同待重配标记、配对时间戳一起清），删不掉才退回「只标待重配」。
-                // 上面已经取过 recordWrittenAt / deniedVerifiedAt / deniedRecords，删除不影响拒绝点诊断。
-                recordRemoved = dropStaleRecordOnReject &&
+                // 0.3.58：只对「从没被真机确认过」的记录照做（这类记录本来就过不了免码门禁，删掉只是清脏数据）。
+                // 12-19 19:46 现场：PIN 配对落库、首帧视频真机确认（1797680733799）都成功，50 秒后免码回连
+                // 被手机回 17，车机当场删掉唯一那条记录 → 「已连接设备」里这台手机凭空消失、诊断头部只剩
+                // 「配对记录 0 台」，用户只能再走一遍「手机上删车机 → 重新扫码」；而手机侧那份旧记录其实还在，
+                // 下一轮又是 has_pin=true 从头配一遍。真删和「只标待重配」在免码门禁上完全等价
+                // （peerTrusted = 有记录 && 不在待重配），所以被真机确认过的记录一律留着，只关免码门禁。
+                val droppable = dropStaleRecordOnReject && deniedVerifiedAt == null
+                recordRemoved = droppable &&
                     runCatching { trustStore.removePeer(serviceId, peerId) }.getOrDefault(false)
                 if (recordRemoved) {
                     pending = false
                     AuthDiagnostics.emit(
-                        "车机侧旧配对记录已作废（errorCode=$errorCode）：这台手机下次来按未配对处理，" +
-                            "手机删掉车机后可重新扫码/输码配对；剩余记录数=" +
+                        "车机侧旧配对记录已作废（errorCode=$errorCode）：这条记录从没被真机确认过，" +
+                            "删掉不损失可用记录；这台手机下次来按未配对处理；剩余记录数=" +
                             runCatching { trustStore.peerRecordCount() }.getOrDefault(-1),
                     )
                 } else {
@@ -276,7 +284,10 @@ class KotlinAccessoryAuthenticator(
                         true
                     }.getOrElse { false }
                     AuthDiagnostics.emit(
-                        "车机侧旧配对记录作废失败（errorCode=$errorCode）：退回只标待重配（待重配=$pending）",
+                        "车机侧旧配对记录保留，只标待重配（errorCode=$errorCode，待重配=$pending，" +
+                            "原真机确认时间=$deniedVerifiedAt，剩余记录数=" +
+                            runCatching { trustStore.peerRecordCount() }.getOrDefault(-1) + "）：" +
+                            "免码回连已关闭，这台手机下次来按未配对处理；记录留着供「已连接设备」和诊断核对",
                     )
                 }
                 // 本次会话里攒下的待确认配对一并作废（PIN 刚写、还没被真机复验的那份）。内存清掉只是让本次不再报

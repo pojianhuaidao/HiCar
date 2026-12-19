@@ -178,11 +178,14 @@ class HiCarAuthSessionTest {
 
     /**
      * 0.3.48 自愈：手机把车机删了、车机还留着旧记录，免码回连被手机回 0x8080/errorCode=17 拒掉时，
-     * 不再当场判死（原来要用户重新扫码，等于白等一趟），而是把车机侧那条旧记录作废，
+     * 不再当场判死（原来要用户重新扫码，等于白等一趟），而是把车机侧那条旧记录按「待重配」作废，
      * 在同一条连接上等手机重发 has_pin=true 的握手改走输码配对。
+     *
+     * 0.3.58：这条记录被真机确认过（pairedStore 补过首帧视频），不再真删——真删会让「已连接设备」和
+     * 诊断头部当成从没连过，用户还得再走一遍「手机上删车机 → 重新扫码」；待重配同样关掉免码门禁。
      */
     @Test
-    fun peerProofRejectedDropsStaleRecordAndWaitsForPin() {
+    fun peerProofRejectedKeepsVerifiedRecordAndWaitsForPin() {
         val store = pairedStore()
         val s = session(store, Vectors.string(Vectors.scenario("sts"), "carSeed"), repairStalePairing = true)
         val first = s.feed(bytes(handshake(false)))
@@ -195,8 +198,14 @@ class HiCarAuthSessionTest {
         assertFalse(s.isFinished)
         val waiting = assertIs<HiCarAuthAction.AwaitPinPairing>(rejected.filterIsInstance<HiCarAuthAction.AwaitPinPairing>().single())
         assertTrue(waiting.stalePairingRepaired, "自愈窗口必须带标记，否则上层会按主动回连要求输码结束连接")
-        // 车机侧旧记录真的删掉了（不是只标待重配），这正是原厂 HiCar 的表现。
-        assertEquals(0, store.snapshot().peers.size)
+        // 被真机确认过的记录留着，只标待重配：免码门禁照样关上，但记录不再凭空消失。
+        val serviceId = ServiceId.of(Synthetic.SERVICE)
+        val peerId = Synthetic.PHONE_ID.toByteArray(Charsets.US_ASCII)
+        assertEquals(1, store.snapshot().peers.size)
+        assertTrue(store.isReconnectPending(serviceId, peerId), "拒绝后必须标待重配，免码门禁才算关上")
+        // 0.3.24 的口径：有效确认时间清空，原值搬到作废槽留档，诊断还看得出这台手机真投过屏。
+        assertNull(store.pairingVerifiedAt(serviceId, peerId))
+        assertTrue(store.pairingVoidedVerifiedAt(serviceId, peerId) != null, "原真机确认时间要留档，不能跟着作废一起销毁")
 
         // 手机在同一连接上重发带 has_pin 的握手：按输码配对接着走，而不是被「重复握手」护栏拦住。
         val anew = s.feed(bytes(handshake(true)))

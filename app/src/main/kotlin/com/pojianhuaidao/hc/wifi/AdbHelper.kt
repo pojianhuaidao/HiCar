@@ -47,8 +47,7 @@ class AdbHelper(val mainClass: String, private val header: String, private val c
     }
 
     fun parse(output: String): AdbSwitchResult {
-        val line = output.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("$header|") }
-            ?: return AdbSwitchResult.FAILED
+        val line = foundLine(output) ?: return AdbSwitchResult.FAILED
         return when (line.split('|').getOrNull(1)) {
             "DONE" -> AdbSwitchResult.DONE
             "READY" -> AdbSwitchResult.READY
@@ -58,6 +57,13 @@ class AdbHelper(val mainClass: String, private val header: String, private val c
             else -> AdbSwitchResult.FAILED
         }
     }
+
+    /**
+     * 输出里 `头|结果|说明` 那一整行，写日志用：说明里带的是哪个接口缺了、哪个重载调不通，
+     * 车主报「热点又没开回来」时凭这一行就能定位，不用再猜。
+     */
+    fun foundLine(output: String): String? =
+        output.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("$header|") }
 
     /** 单引号括起来，路径里的单引号按 shell 规矩转义。 */
     private fun quote(text: String) = "'" + text.replace("'", "'\\''") + "'"
