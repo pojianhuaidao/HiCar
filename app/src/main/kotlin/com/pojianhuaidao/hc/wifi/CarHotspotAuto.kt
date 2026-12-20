@@ -1,4 +1,4 @@
-package com.pojianhuaidao.hc.wifi
+﻿package com.pojianhuaidao.hc.wifi
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -199,8 +199,8 @@ class CarHotspotAuto(
         const val RETRY_MILLIS = 15_000L
         const val RETRY_LIMIT = 8
 
-        /** 连 ADB（几秒）+ 小程序最多 15 秒（0.3.60 起多试一条 cmd 退路），再留一点。 */
-        const val OPEN_WAIT_MILLIS = 18_000L
+        /** 连 ADB（几秒）+ 小程序最多 26 秒（0.3.61 起 tethering 之后还有 wifi SoftAp 两条退路），再留一点。 */
+        const val OPEN_WAIT_MILLIS = 32_000L
 
         private const val QUEUED = 0
         private const val RUNNING = 1

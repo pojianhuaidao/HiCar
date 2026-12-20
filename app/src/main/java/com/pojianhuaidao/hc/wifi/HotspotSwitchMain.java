@@ -5,6 +5,7 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.ResultReceiver;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -46,9 +47,11 @@ public final class HotspotSwitchMain {
     public static final String CHECK = "check";
 
     /** 反射那条路（最多 2+4 秒）走不通还要再试 cmd 那条（最多 3+4 秒），加起来留到 15 秒。 */
-    private static final long DEADLINE_MS = 15_000L;
+    private static final long DEADLINE_MS = 26_000L;
     private static final long RESULT_WAIT_MS = 2_000L;
     private static final long ENABLE_WAIT_MS = 4_000L;
+    /** wifi 服务那条退路要等它把 SoftAp 起起来，比 tethering 慢一些。 */
+    private static final long SOFTAP_WAIT_MS = 7_000L;
     private static final long POLL_MS = 200L;
     private static final int SHELL_UID = 2000;
     private static final int ROOT_UID = 0;
@@ -109,7 +112,7 @@ public final class HotspotSwitchMain {
                     result = "READY";
                     detail = probe + " stopTethering=" + stops.size();
                 } else if (STOP.equals(args[0])) {
-                    String[] outcome = stop(stops);
+                    String[] outcome = stop(wifi, stops);
                     result = outcome[0];
                     detail = outcome[1];
                 } else {
@@ -185,16 +188,137 @@ public final class HotspotSwitchMain {
             int now = waitOn(wifi, state, connectivity, tethered, ENABLE_WAIT_MS);
             if (now == AP_ENABLED || now < 0) return new String[]{"DONE", "state=" + now + " " + tried};
             if (now == AP_FAILED) return new String[]{"FAILED", "state=" + now + " " + tried};
-            return new String[]{"FAILED", "cmd 报成功但热点没开起来 state=" + now + " " + tried};
+            tried.append("(cmd 报成功但热点没开起来 state=").append(now).append(')');
         }
+        // 退路二（0.3.61）：12-20 日志证明这台车机的 tethering 整条是空壳——startTethering 塞不进参数、
+        // cmd tethering 直接报 No shell command implementation。车机热点本来就是 wifi 服务按 SoftAp 配置开的，
+        // 那就绕开 tethering，让 wifi 服务拿系统自己那份配置开一次，名称/口令/频段一律不动。
+        String[] soft = startBySoftAp(wifi, state, connectivity, tethered);
+        tried.append(' ').append(soft[1]);
+        if ("DONE".equals(soft[0])) return new String[]{"DONE", "state=" + soft[2] + " " + tried};
+        if ("DENIED".equals(soft[0])) denied = true;
         return new String[]{
             denied ? "DENIED" : "UNSUPPORTED",
             (called ? "startTethering 调通了但没开成" : "startTethering 一个都没调通") + " " + tried,
         };
     }
 
+    /**
+     * 退路二：走 wifi 服务自己的热点接口——先读系统当前那份 SoftAp 配置，再 `startSoftAp(配置)` 原样开回来；
+     * 接口开不起来就退 `cmd wifi start-softap 名称 加密方式 [口令]`（名称与口令取自同一份配置）。
+     * 返回 {DONE|UNSUPPORTED|DENIED|FAILED, 说明, 最终状态}；名称与口令一律不进日志。
+     */
+    private static String[] startBySoftAp(Object wifi, Method state, Object connectivity, Method tethered) {
+        if (wifi == null) return new String[]{"UNSUPPORTED", "wifi(没有服务)", "?"};
+        Object config;
+        try {
+            Method read = find(wifi, "getSoftApConfiguration");
+            config = read == null ? null : read.invoke(wifi);
+        } catch (Throwable t) {
+            return new String[]{"UNSUPPORTED", "wifi(读不到 SoftAp 配置:" + t.getClass().getSimpleName() + ")", "?"};
+        }
+        if (config == null) return new String[]{"UNSUPPORTED", "wifi(读不到 SoftAp 配置)", "?"};
+        StringBuilder tried = new StringBuilder();
+        Method start = null;
+        for (Method method : wifi.getClass().getMethods()) {
+            if (!"startSoftAp".equals(method.getName())) continue;
+            Class<?>[] types = method.getParameterTypes();
+            if (types.length == 1 && types[0].getName().equals(config.getClass().getName())) {
+                start = method;
+                break;
+            }
+        }
+        if (start == null) {
+            tried.append("缺 startSoftAp(").append(config.getClass().getSimpleName()).append(')');
+        } else {
+            try {
+                start.invoke(wifi, config);
+                int now = waitOn(wifi, state, connectivity, tethered, SOFTAP_WAIT_MS);
+                if (now == AP_ENABLED) return new String[]{"DONE", "wifi.startSoftAp state=" + now, String.valueOf(now)};
+                tried.append("wifi.startSoftAp(没开起来 state=").append(now).append(')');
+            } catch (InvocationTargetException e) {
+                Throwable cause = e.getTargetException();
+                tried.append("wifi.startSoftAp(").append(cause.getClass().getSimpleName()).append(describe(cause)).append(')');
+                if (cause instanceof SecurityException) return new String[]{"DENIED", tried.toString(), "?"};
+            } catch (Throwable t) {
+                tried.append("wifi.startSoftAp(").append(t.getClass().getSimpleName()).append(')');
+            }
+        }
+        // 退到底：cmd wifi start-softap，用同一份配置里的名称与口令，不动车机的热点设置。
+        String cmd = cmdWifiSoftAp(config);
+        tried.append(' ').append(cmd);
+        if (cmd.startsWith("ok")) {
+            int now;
+            try {
+                now = waitOn(wifi, state, connectivity, tethered, SOFTAP_WAIT_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return new String[]{"FAILED", tried.append(" (等热点时被打断)").toString(), "?"};
+            }
+            if (now == AP_ENABLED) return new String[]{"DONE", "cmd wifi start-softap state=" + now, String.valueOf(now)};
+            return new String[]{"FAILED", tried.append(" (cmd 开了但状态还是 ").append(now).append(')').toString(), String.valueOf(now)};
+        }
+        return new String[]{"UNSUPPORTED", tried.toString(), "?"};
+    }
+
+    /** `cmd wifi start-softap <名称> <open|wpa2> [口令]`：只用一份配置，改完立刻开；只回报成败，不回显名称口令。 */
+    private static String cmdWifiSoftAp(Object config) {
+        Object name;
+        Object passphrase;
+        Object security;
+        try {
+            name = call(config, "getSsid");
+            passphrase = call(config, "getPassphrase");
+            security = call(config, "getSecurityType");
+        } catch (Throwable t) {
+            return "cmd(缺配置字段:" + t.getClass().getSimpleName() + ")";
+        }
+        if (name == null || name.toString().isEmpty()) return "cmd(没有热点名称)";
+        int type = security instanceof Integer ? (Integer) security : 1;
+        java.util.List<String> command = new ArrayList<String>();
+        command.add("/system/bin/cmd");
+        command.add("wifi");
+        command.add("start-softap");
+        command.add(name.toString());
+        if (type == 0 || passphrase == null || passphrase.toString().isEmpty()) {
+            command.add("open");
+        } else {
+            command.add("wpa2");
+            command.add(passphrase.toString());
+        }
+        String output = exec(command);
+        if (output == null) return "cmd(启动失败)";
+        String text = output.toLowerCase();
+        if (text.contains("exception") || text.contains("unknown") || text.contains("usage") || text.contains("not found")) {
+            return "cmd(不可用)";
+        }
+        return "ok";
+    }
+
+    private static Object call(Object target, String name) throws Exception {
+        Method method = find(target, name);
+        return method == null ? null : method.invoke(target);
+    }
+
+    /** 跑一条命令，返回它打印的内容（最多 20 行）；起不来返回 null。 */
+    private static String exec(java.util.List<String> command) {
+        try {
+            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            StringBuilder out = new StringBuilder();
+            java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(process.getInputStream()));
+            String line;
+            int lines = 0;
+            while ((line = reader.readLine()) != null && lines++ < 20) out.append(line.trim()).append(' ');
+            boolean finished = process.waitFor(4, TimeUnit.SECONDS);
+            if (!finished) process.destroy();
+            return out.toString().trim();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /** 返回 {结果, 说明}。 */
-    private static String[] stop(List<Call> stops) {
+    private static String[] stop(Object wifi, List<Call> stops) {
         StringBuilder tried = new StringBuilder();
         boolean denied = false;
         for (Call call : stops) {
@@ -219,7 +343,21 @@ public final class HotspotSwitchMain {
         boolean ok = cmdTethering(STOP, fallback);
         tried.append(' ').append(fallback);
         if (ok) return new String[]{"DONE", "cmd tethering stop " + tried};
+        // 退路二：热点是 wifi 服务开起来的（tethering 这条在这台车机上是空壳），就用同一个服务的 stopSoftAp 关掉。
+        if (stopBySoftAp(wifi)) return new String[]{"DONE", "wifi.stopSoftAp " + tried};
         return new String[]{denied ? "DENIED" : (stops.isEmpty() ? "UNSUPPORTED" : "FAILED"), "stopTethering" + tried};
+    }
+
+    private static boolean stopBySoftAp(Object wifi) {
+        if (wifi == null) return false;
+        try {
+            Method stop = find(wifi, "stopSoftAp");
+            if (stop == null) return false;
+            stop.invoke(wifi);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** 等到热点开起来（AP_ENABLED）、开失败（AP_FAILED）或者等到 [millis] 用完，返回最后一次读到的状态。 */
@@ -251,8 +389,15 @@ public final class HotspotSwitchMain {
                 boolean finished = process.waitFor(5, TimeUnit.SECONDS);
                 if (!finished) process.destroy();
                 int exit = finished ? process.exitValue() : -1;
+                String text = out.toString().toLowerCase();
+                // 12-20 日志：cmd tethering start 明明打印 No shell command implementation，退出码却是 0，
+                // 旧代码把它当成功，报「cmd 报成功但热点没开起来」。这套车机固件根本没实现这条子命令，按失败算。
+                boolean blank = text.contains("no shell command implementation")
+                    || text.contains("unknown command")
+                    || text.contains("usage")
+                    || text.contains("not found");
                 detail.append("cmd(").append(action).append(")=").append(exit).append(':').append(out.toString().trim());
-                if (finished && exit == 0) return true;
+                if (finished && exit == 0 && !blank) return true;
             } catch (Throwable t) {
                 detail.append(" cmd(").append(action).append(")=").append(t.getClass().getSimpleName());
             }
@@ -290,6 +435,76 @@ public final class HotspotSwitchMain {
     }
 
     /** 按参数形状给每个参数塞占位值：类型填 0、开关填 false、包名、60 秒、回调；认不出的参数返回 null（这个重载跳过）。 */
+    /**
+     * 安卓 11 起 `startTethering` 的第一个参数换成了 `android.net.TetheringRequestParcel`：一个 final 类，
+     * 既没有无参构造，也不是接口，所以老代码在这里只能报「塞不进参数」，一条重载都没真正调通过。
+     * 这里按「先它的 Builder，再整参构造」造一份：共享类型给 wifi（0，与车主在设置里点开热点同一类型），
+     * 其余字段一律默认值，名称/口令/频段沿用系统自己那份热点配置，不改任何一项。
+     */
+    private static boolean isRequestParcel(Class<?> type) {
+        return !type.isInterface() && type.getName().endsWith("TetheringRequestParcel");
+    }
+
+    private static Object requestParcel(Class<?> type) {
+        Object built = buildByParcelBuilder(type);
+        if (built != null) return built;
+        for (Constructor<?> constructor : type.getDeclaredConstructors()) {
+            try {
+                constructor.setAccessible(true);
+                Object value = constructor.newInstance(parcelArgs(constructor.getParameterTypes()));
+                if (value != null) return value;
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    /** `TetheringRequestParcel$Builder` 拼一份；拼不出来（缺必填项）返回 null，交给整参构造。 */
+    private static Object buildByParcelBuilder(Class<?> type) {
+        Class<?> builderType;
+        try {
+            builderType = Class.forName(type.getName() + "$Builder");
+        } catch (Throwable t) {
+            return null;
+        }
+        for (Constructor<?> constructor : builderType.getDeclaredConstructors()) {
+            Object builder;
+            try {
+                constructor.setAccessible(true);
+                builder = constructor.newInstance(parcelArgs(constructor.getParameterTypes()));
+            } catch (Throwable t) {
+                continue;
+            }
+            if (builder == null) continue;
+            for (Method setter : builderType.getMethods()) {
+                Class<?>[] types = setter.getParameterTypes();
+                if (types.length != 1 || !setter.getName().startsWith("set")) continue;
+                try {
+                    setter.invoke(builder, parcelArg(types[0]));
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                return builderType.getMethod("build").invoke(builder);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Object[] parcelArgs(Class<?>[] types) {
+        Object[] argv = new Object[types.length];
+        for (int i = 0; i < types.length; i++) argv[i] = parcelArg(types[i]);
+        return argv;
+    }
+
+    private static Object parcelArg(Class<?> type) {
+        if (type == int.class || type == Integer.class) return TETHERING_WIFI;
+        if (type == boolean.class || type == Boolean.class) return Boolean.FALSE;
+        if (type == long.class || type == Long.class) return 0L;
+        return null;
+    }
+
     private static Object[] argsFor(Method method, ResultReceiver receiver, AtomicInteger code, CountDownLatch answered) {
         Class<?>[] types = method.getParameterTypes();
         Object[] argv = new Object[types.length];
@@ -307,6 +522,8 @@ public final class HotspotSwitchMain {
                 argv[i] = receiver;
             } else if (type == IBinder.class) {
                 argv[i] = new Binder();
+            } else if (isRequestParcel(type)) {
+                argv[i] = requestParcel(type);
             } else if (type.isInterface()) {
                 argv[i] = callback(type, code, answered);
             } else {
