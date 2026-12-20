@@ -300,6 +300,31 @@ public final class HotspotSwitchMain {
         return method == null ? null : method.invoke(target);
     }
 
+    /**
+     * 等进程结束，最多 [millis] 毫秒；超时返回 false（调用方自己 destroy）。
+     *
+     * 这里不用 `Process.waitFor(timeout, unit)`：那要 API 26，本工程 minSdk 是 23，CI 的 lint 会以
+     * `NewApi` 直接判失败。起一个守护线程阻塞在 `waitFor()`，主线程 `join(millis)` 就是同样的效果
+     * （同 {@code DeviceInfo.runGetprop} / {@code SoftApConfigReader} 的写法）。
+     */
+    private static boolean waitFor(Process process, long millis) {
+        Thread waiter = new Thread(() -> {
+            try {
+                process.waitFor();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "hotspot-switch-wait");
+        waiter.setDaemon(true);
+        waiter.start();
+        try {
+            waiter.join(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return !waiter.isAlive();
+    }
+
     /** 跑一条命令，返回它打印的内容（最多 20 行）；起不来返回 null。 */
     private static String exec(java.util.List<String> command) {
         try {
@@ -309,7 +334,7 @@ public final class HotspotSwitchMain {
             String line;
             int lines = 0;
             while ((line = reader.readLine()) != null && lines++ < 20) out.append(line.trim()).append(' ');
-            boolean finished = process.waitFor(4, TimeUnit.SECONDS);
+            boolean finished = waitFor(process, 4_000);
             if (!finished) process.destroy();
             return out.toString().trim();
         } catch (Throwable t) {
@@ -386,7 +411,7 @@ public final class HotspotSwitchMain {
                 String line;
                 int lines = 0;
                 while ((line = reader.readLine()) != null && lines++ < 20) out.append(line.trim()).append(' ');
-                boolean finished = process.waitFor(5, TimeUnit.SECONDS);
+                boolean finished = waitFor(process, 5_000);
                 if (!finished) process.destroy();
                 int exit = finished ? process.exitValue() : -1;
                 String text = out.toString().toLowerCase();
@@ -574,7 +599,8 @@ public final class HotspotSwitchMain {
     private static void addCalls(List<Call> into, Object target, String name) {
         if (target == null) return;
         for (Method method : findAll(target, name)) into.add(new Call(target, method));
-        into.sort(new Comparator<Call>() {
+        // List.sort 要 API 24，minSdk 23 用不了（CI lint 会 NewApi 失败），走 Collections.sort。
+        java.util.Collections.sort(into, new Comparator<Call>() {
             @Override
             public int compare(Call a, Call b) {
                 return a.method.getParameterTypes().length - b.method.getParameterTypes().length;
@@ -588,7 +614,7 @@ public final class HotspotSwitchMain {
         for (Method method : target.getClass().getMethods()) {
             if (name.equals(method.getName())) found.add(method);
         }
-        found.sort(new Comparator<Method>() {
+        java.util.Collections.sort(found, new Comparator<Method>() {
             @Override
             public int compare(Method a, Method b) {
                 return a.getParameterTypes().length - b.getParameterTypes().length;
