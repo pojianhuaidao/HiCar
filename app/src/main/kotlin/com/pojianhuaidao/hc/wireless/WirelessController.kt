@@ -2163,7 +2163,10 @@ class WirelessController(
             // 0.3.22：光等用户「去手机上删记录再扫码」不够——手机那边看到的是连接失败，用户不知道该怎么办。
             // 这里直接把补配对入口开起来（LePairingPeripheral 的 0x180F 服务 + 带设备名的广播），
             // 手机在 HiCar 里重新扫码/输码就能配上，不用再等用户翻到设置页手动点「补配对」。
-            openAutoLePairing(reason.failure.toString(), stalePairing = true)
+            // 0.3.63：这一行先不开入口，等下面算完签名口径轮换再定。口径还没试完时开 0x180F，它那 60 秒
+            // 独占期会把自动重开顶到 60~120 秒之后——0.3.62 实测一轮只消耗 1 套口径就停在 IDLE，6 套永远跑不完。
+            // 轮换期间只按短间隔自动重连，跑完 6 套才开入口、才进 17 冷却。
+            var openPairingHint = true
             // 0.3.43：不再自动退避重开。以前这里按 1s、2s、4s、8s、16s 连着重开五轮，每一轮都是「手机再拒
             // 一次 17」，用户看到的是车机不停自己往上撞、界面上反复闪失败。改为进冷却：后台这一趟不再碰这台
             // 手机（蓝牙连上、界面回前台都不拨），补配对入口留着，等用户自己点「开始连接」或手机上删记录重配。
@@ -2197,10 +2200,14 @@ class WirelessController(
                     )
                 } else {
                     Log.i(TAG, "还有口径没试完（$proofVariantTries/${StsProofVariants.COUNT}）：不设 17 冷却，按退避继续换口径重试")
+                    // 0.3.63：这一趟由上面按短间隔自动重连，别开补配对入口把重开挡住。
+                    openPairingHint = false
                 }
             } else {
                 Log.i(TAG, "本机没有这台手机的信任记录（NotTrusted）：照旧退避重开等它重新配对")
             }
+            // 0.3.63：口径试完、或压根不是口径问题（NotTrusted）才开补配对入口，让用户去手机上删记录重配。
+            if (openPairingHint) openAutoLePairing(reason.failure.toString(), stalePairing = true)
             if (reopenManualAfterFailure(reason.failure.toString())) return
         }
         refreshIdleStatus("上一次连接结束")
@@ -2242,6 +2249,9 @@ class WirelessController(
      */
     private fun reopenManualAfterFailure(why: String): Boolean {
         val now = SystemClock.elapsedRealtime()
+        // 0.3.63：签名口径还有没试完的：这一趟就该把 6 套自动跑完，不能被 17 冷却、0x180F 独占期、
+        // 重开次数上限任何一条挡住（0.3.62 就是被后面两条挡住，实测只试完第 1 套）。次数由口径计数兜底。
+        if (proofRotationActive()) return reopenForProofRotation(why)
         // 0.3.43：17 冷却期内一次都不重开——重开就是再让手机拒一次，界面只会反复闪失败。
         val cooldownLeft = pairingRejectCooldownLeft(now)
         if (cooldownLeft > 0L) {
@@ -2277,6 +2287,50 @@ class WirelessController(
         }
         manualReopenTask = task
         handler.postDelayed(task, gap)
+        return true
+    }
+
+    /**
+     * 0.3.63：签名口径还有没试完的（手机拒过，但没试满 [StsProofVariants.COUNT] 套）。
+     *
+     * 只看计数、不看时间：同一趟里手机每拒一次就加一，试满才归零（见 17 收尾）。所以这个判断就是
+     * 「这一趟还剩几套没试」，不吃 [PROOF_VARIANT_WINDOW_MS] 那套时间窗。
+     */
+    private fun proofRotationActive(): Boolean = proofVariantTries in 1 until StsProofVariants.COUNT
+
+    /**
+     * 0.3.63：口径轮换期间的重连：固定 [PROOF_VARIANT_GAP_MS] 后再拨一次，让下一套口径真的被手机验一遍。
+     *
+     * 与 [reopenManualAfterFailure] 的三处不同，都是「把 6 套跑完」必需的：
+     * 1. 不看 17 冷却——冷却要等 6 套试完才设；
+     * 2. 不看 0x180F 独占期——轮换期间压根不开入口（见 17 收尾），自然没有独占；
+     * 3. 不计 [MANUAL_REOPEN_LIMIT] 次数——上限 5 次，正好差一套，永远试不到第 6 套。
+     * 次数由 [proofVariantTries] 兜底，试满就回到旧的 17 冷却。
+     */
+    private fun reopenForProofRotation(why: String): Boolean {
+        // 轮换期间不留补配对入口：0x180F 会和无线重连抢蓝牙，也会把独占期带进来。
+        closeAutoLePairing("先按下一套签名口径自动重连")
+        manualReopenTimes = 0
+        manualReopenedAt = SystemClock.elapsedRealtime()
+        cancelManualReopen()
+        Log.i(
+            TAG,
+            "口径轮换中（已拒 $proofVariantTries/${StsProofVariants.COUNT} 套）：${PROOF_VARIANT_GAP_MS} 毫秒后" +
+                "按 ${StsProofVariants.describe(StsProofVariants.current)} 自动重连：$why",
+        )
+        val task = Runnable {
+            manualReopenTask = null
+            if (attempt != null || waitingForUi) return@Runnable
+            Log.i(
+                TAG,
+                "自动重连试第 ${proofVariantTries + 1}/${StsProofVariants.COUNT} 套签名口径" +
+                    "（当前 ${StsProofVariants.describe(StsProofVariants.current)}）",
+            )
+            begin(Kind.MANUAL)
+            if (attempt == null) refreshIdleStatus("上一次连接失败")
+        }
+        manualReopenTask = task
+        handler.postDelayed(task, PROOF_VARIANT_GAP_MS)
         return true
     }
 
@@ -2510,6 +2564,14 @@ class WirelessController(
          * 口径该从头再试一遍，不能因为几天前试过就把所有口径都算作已试。
          */
         const val PROOF_VARIANT_WINDOW_MS = 5 * 60_000L
+
+        /**
+         * 0.3.63：换下一套签名口径后隔多久重新拨手机。
+         *
+         * 取 3 秒：一次 17 到断开收尾本身要约 1 秒，蓝牙链路重建再加 2 秒左右；间隔再短会撞上还没断干净的
+         * 上一轮（`attempt != null` 直接跳过，等于白白丢掉一套口径），再长则 6 套要跑一分多钟，用户等不住会手动停。
+         */
+        const val PROOF_VARIANT_GAP_MS = 3_000L
 
         /** 连接串发给手机后等这么久再抓网络现场：手机要先关联上热点、再拿地址，抓早了什么都没有。 */
         const val SNAPSHOT_DELAY_MS = 6_000L

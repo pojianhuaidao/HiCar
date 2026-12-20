@@ -1,3 +1,15 @@
+## 0.3.63（免码回连 17：一次现场把 6 套签名口径自动跑完）
+
+现场日志：`hicar-diagnostics-20261220-182711.txt`（12-20 18:24～18:27，HiCar 0.3.62 release，车机 UNISOC uis7870sc_2h10_nosec，Android 13）。18:24:09 PIN 配对成功并投屏；18:26:05 手机 `has_pin=false` 走 `TRUSTED_RECONNECT`，本机按 `#0(raw,id=ascii,self-first)` 回 STS-START，手机立刻 `0x8080 / errorCode=17`（`sessionKey=-1B`）；18:26:06 口径推进到 `#1`、日志「第 1/6 套」「还有口径没试完（1/6）」，之后只剩 `WAITING_FOR_SCAN → STOPPING/IDLE`，**第 2～6 套一次都没试**。
+
+定因：口径轮换本身跑通了，但一轮现场只能消耗 1 套口径——17 收尾先开 0x180F 补配对入口（`LE_PAIRING_HOLD_MS = 60s` 独占）把重开顶到 60～120 秒后，`MANUAL_REOPEN_LIMIT = 5` 又比 6 套少一次，用户等到 18:26:48 手动停掉。所以 0.3.62 装上去看到的现象仍然是失败。
+
+- 变更（轮换期间不开补配对入口）：17 收尾改成先算口径轮换，`proofRotationActive()`（已拒 1～5 套）时把 `openPairingHint` 置 false，试满 6 套、或拒的原因不是 Peer17 才开 0x180F 入口，让用户去手机上删记录重配。
+- 变更（轮换期间固定短间隔自动重连）：新增 `reopenForProofRotation`，固定 `PROOF_VARIANT_GAP_MS = 3s` 后再拨一次，不看 17 冷却、不看 0x180F 独占期、不计 `MANUAL_REOPEN_LIMIT`；重连前 `closeAutoLePairing` 清掉入口和独占期。次数由 `proofVariantTries` 兜底，一次现场约 30 秒跑完 6 套。
+- 日志：`口径轮换中（已拒 x/6 套）：3000 毫秒后按 <口径> 自动重连`／`自动重连试第 x/6 套签名口径（当前 …）`；试满仍是原来的 `全部 6 套签名口径都被手机拒过：进 17 冷却 …`。
+- 未动：6 套口径的定义与取模、口径落盘与认证通过后锁定、热点开关（0.3.61）、配对记录保留与待重配策略、投屏链路。
+- 判定口径：装 0.3.63 后若 6 套全被拒，说明**不是签名口径问题**，下一版转查会话密钥/报文层（sessionKey 派生、authData 的 AAD 与加密口径）。
+
 ## 0.3.62（免码回连 17：STS 证明签名口径可轮换，试遍一轮再冷却）
 
 现场日志：`hicar-diagnostics-20261220-153523.txt`（12-20 15:33～15:35，HiCar 0.3.61 release，车机 UNISOC uis7870sc_2h10_nosec，Android 13）。
