@@ -217,7 +217,7 @@ class HiCarAuthSession(
         val auth = authenticator ?: return emptyList()
         val data = try {
             val root = parseJsonObject(text, "认证外层消息")
-            if (root["oper_type"].strictInt() != OPER_HICHAIN) return emptyList()
+            if (root["oper_type"].strictInt() == OPER_HANDSHAKE) return emptyList()
             root.exactString("data") ?: return emptyList()
         } catch (e: MalformedMessageException) {
             return emptyList()
@@ -245,11 +245,51 @@ class HiCarAuthSession(
         val root = parseJsonObject(text, "认证外层消息")
         val operType = root["oper_type"].strictInt() ?: throw MalformedMessageException("缺少整数 oper_type")
         val data = root.exactString("data") ?: throw MalformedMessageException("缺少字符串 data")
-        return when (operType) {
+        val actions = ArrayList<HiCarAuthAction>(3)
+        if (AuthCompatFlags.forensicLogging) {
+            actions += HiCarAuthAction.Note("收报文取证：" + describeEnvelope(root, data))
+        }
+        // 0.3.64（A/B 包）：原厂 HiCar 2.1 的 handleHiChainOperationType 先看 connect_failed_reason，
+        // 只要带这个键就取 int 上报 authenticationFailed(reason) 并拒掉通道——它是权威拒绝码。
+        // 这里只做取证记录，不改变本机本次连接的走向：先看清手机回的到底是什么码，再决定要不要照做。
+        val peerReason = (root["connect_failed_reason"] as? JsonPrimitive)
+            ?.takeUnless { it.isString }?.content?.toIntOrNull()
+        if (peerReason != null) {
+            actions += HiCarAuthAction.Note(
+                "手机回 connect_failed_reason=$peerReason（原厂口径：该键即权威拒绝码，authenticationFailed 后 reject）",
+            )
+            return actions
+        }
+        actions += when (operType) {
             OPER_HANDSHAKE -> onHandshake(root, data)
-            OPER_HICHAIN -> onHiChain(data)
+            // 原厂 HiCar 2.1 的 hichain 通道。
+            AuthCompatFlags.OPER_HICHAIN_ORIGINAL -> onHiChain(data)
+            // 兼容 0.3.63 及以前的自定义通道；同号还兼收原厂的 dmsdp retry 分支。
+            AuthCompatFlags.OPER_HICHAIN_LEGACY ->
+                if (root["dmsdp_retry_result"] != null) onDmsdpRetry(root) else onHiChain(data)
             else -> throw MalformedMessageException("不支持的 oper_type: $operType")
         }
+        return actions
+    }
+
+    /** 原厂 HiCar 2.1：`oper_type=3` 且带 `dmsdp_retry_result` 的是 dmsdp 重试结果，不属于认证库。 */
+    private fun onDmsdpRetry(root: JsonObject): List<HiCarAuthAction> {
+        val raw = root["dmsdp_retry_result"]
+        val verdict = (raw as? JsonPrimitive)?.content ?: raw?.toString() ?: "无"
+        return listOf(
+            HiCarAuthAction.Note("收到 dmsdp 重试结果（dmsdp_retry_result=$verdict）：本条不交给认证库"),
+        )
+    }
+
+    /** B 包取证：外层信封形态与 data 原文（截断）。只含公开字段与密文，不含连接码与长期私钥。 */
+    private fun describeEnvelope(root: JsonObject, data: String): String {
+        val keys = root.keys.sorted().joinToString("/")
+        val head = if (data.length <= FORENSIC_DATA_CHARS) {
+            data
+        } else {
+            data.take(FORENSIC_DATA_CHARS) + "…（共 ${data.length} 字符）"
+        }
+        return "oper_type=${root["oper_type"]}，键=$keys，data=$head"
     }
 
     private fun onHandshake(root: JsonObject, data: String): List<HiCarAuthAction> {
@@ -398,7 +438,16 @@ class HiCarAuthSession(
                         stsNotes += "STS 应答字段：" + runCatching { stsDigest(parsed) }.getOrElse { "摘要失败" }
                     }
                     val inner = CompactJson.write(parsed)
-                    actions += HiCarAuthAction.Send((envelopeHead(OPER_HICHAIN, inner) + "}").toByteArray(Charsets.UTF_8))
+                    val outOperType = AuthCompatFlags.hiChainOperType
+                    actions += HiCarAuthAction.Send((envelopeHead(outOperType, inner) + "}").toByteArray(Charsets.UTF_8))
+                    if (AuthCompatFlags.forensicLogging) {
+                        val head = if (inner.length <= FORENSIC_DATA_CHARS) {
+                            inner
+                        } else {
+                            inner.take(FORENSIC_DATA_CHARS) + "…（共 ${inner.length} 字符）"
+                        }
+                        actions += HiCarAuthAction.Note("发报文取证：oper_type=$outOperType，data=$head")
+                    }
                 }
                 is AccessoryAction.Progress -> Unit
                 is AccessoryAction.Succeeded -> {
@@ -532,6 +581,13 @@ class HiCarAuthSession(
 
     private companion object {
         const val OPER_HANDSHAKE = 1
+
+        /**
+         * 0.3.63 及以前本机使用的认证库 `oper_type`。
+         *
+         * 0.3.64（A/B 包）起发送侧改用 [AuthCompatFlags.hiChainOperType]：原厂 HiCar 2.1 的 `oper_type=3`
+         * 是 dmsdp retry 通道，hichain 在 `oper_type=2` 上。接收侧仍兼容 3，老固件与自己的用例都不受影响。
+         */
         const val OPER_HICHAIN = 3
 
         /** 车机应答里 discover_type 的取值。 */
@@ -550,6 +606,9 @@ class HiCarAuthSession(
          * 再重置只会把这条连接拖成死循环，到上限就按原来的失败收尾，让用户走重新扫码。
          */
         const val MAX_STALE_REPAIRS = 2
+
+        /** B 包取证日志里单条 data 原文的截断长度（字符）。 */
+        const val FORENSIC_DATA_CHARS = 1200
     }
 }
 

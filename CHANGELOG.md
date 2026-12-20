@@ -1,3 +1,22 @@
+## 0.3.64（免码回连 17：按原厂 JSON oper_type 对齐，出 A/B 双包待现场定案）
+
+定位依据：原厂 `HUAWEI HiCar_2.1.apk` 逆向（`docs/原厂HiCar-2.1协议逆向结论-20261220.md`）。
+原厂 `ReceiveThread.run()` → `handleReceiveData(JSONObject)`，按外层 `oper_type` 分发：**2 = hichain（认证），3 = dmsdp retry**；
+`connect_failed_reason` 是原厂权威拒绝码（`isConnectFailedWithReason()` 见到即上报并拒连）。0.3.57～0.3.63 把认证库报文发在 `oper_type=3`，
+与现场「本机回 STS-START 后手机立刻 17、`sessionKey=-1B`、`peerTrusted=true`」的形态一致；6 套签名口径全被拒也说明方向不在签名。
+
+- 新增 `AuthCompatFlags`（`core/auth`）：`hiChainOperType`（默认 3，保持老行为）、`forensicLogging`（默认 false）。
+- 变更（发送侧）：`HiCarAuthSession` 发认证报文时 `oper_type` 读开关，不再写死 3。
+- 变更（接收侧）：`oper_type` 1（或缺失）与 2 都按认证数据处理；新增 `connect_failed_reason` 专用解析（命中即 `authenticationFailed(reason)`）；
+  新增 `dmsdp_retry_result` 分支，只记 `收到 dmsdp 重试结果（onProgress=… onSucceed=…）`，不再误当认证数据。
+- 新增（取证）：`forensicLogging` 打开时打印 `发报文取证：…` 与 `收报文取证：oper_type=…，键=…，data=…`（data 截断 1200 字符）。
+- 构建：`-Phicar.plan=A` = oper_type 2 + 取证关；`-Phicar.plan=B` = oper_type 2 + 取证开；不指定 plan 时维持 oper_type 3 + 取证关，CI 不受影响。
+  版本 `0.3.64-A` / `0.3.64-B`，versionCode 364。
+- 归档：`output/0.3.64/HiCar-0.3.64-A-release.apk`、`HiCar-0.3.64-B-release.apk`、`README-0.3.64-AB.md`；
+  两包证书 SHA-256 均为 `54f206c4…bf212e08`（与 0.3.63 同签名），可互相覆盖、可覆盖已装 0.3.63。
+- 未动：STS 签名口径与 6 套变体、authId 派生、信任库、热点与网络流程。
+- 判定口径：A 包回连成功 → 定案原厂口径，把 `AuthCompatFlags.hiChainOperType` 默认值改成 2；A 仍 17 → 用 B 包收发的 `data` 原文与失败码继续定位 hichain 二进制头。
+
 ## 0.3.63（免码回连 17：一次现场把 6 套签名口径自动跑完）
 
 现场日志：`hicar-diagnostics-20261220-182711.txt`（12-20 18:24～18:27，HiCar 0.3.62 release，车机 UNISOC uis7870sc_2h10_nosec，Android 13）。18:24:09 PIN 配对成功并投屏；18:26:05 手机 `has_pin=false` 走 `TRUSTED_RECONNECT`，本机按 `#0(raw,id=ascii,self-first)` 回 STS-START，手机立刻 `0x8080 / errorCode=17`（`sessionKey=-1B`）；18:26:06 口径推进到 `#1`、日志「第 1/6 套」「还有口径没试完（1/6）」，之后只剩 `WAITING_FOR_SCAN → STOPPING/IDLE`，**第 2～6 套一次都没试**。

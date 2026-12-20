@@ -49,6 +49,12 @@ val identityDir: File? = (
         }
     }
 
+// 0.3.64：A/B 双包。-Phicar.plan=A（默认）只改认证库外层 oper_type；-Phicar.plan=B 再叠加收发取证日志。
+// 两包 applicationId 与签名完全相同，可直接互相覆盖安装。
+val buildPlan = (providers.gradleProperty("hicar.plan").orNull ?: "A").uppercase().also {
+    require(it == "A" || it == "B") { "hicar.plan 只能是 A 或 B，实际「$it」" }
+}
+
 android {
     namespace = "com.pojianhuaidao.hc"
     compileSdk = libs.versions.compileSdk.get().toInt()
@@ -58,8 +64,12 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         // versionCode = 主版本 × 10000 + 次版本 × 100 + 补丁号。
-        versionCode = 363
-        versionName = "0.3.63"
+        versionCode = 364
+        versionName = "0.3.64-$buildPlan"
+        // A 包：认证库外层 oper_type 对齐原厂 HiCar 2.1 的 hichain 通道（2；原厂 3 是 dmsdp retry）。
+        // B 包：同一口径再加收发原文与 connect_failed_reason / dmsdp_retry_result 取证。
+        buildConfigField("int", "HICHAIN_OPER_TYPE", "2")
+        buildConfigField("boolean", "FORENSIC_LOGGING", (buildPlan == "B").toString())
     }
 
     sourceSets {

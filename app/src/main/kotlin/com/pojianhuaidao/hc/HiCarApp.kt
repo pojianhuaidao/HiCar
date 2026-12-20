@@ -4,6 +4,7 @@ import android.app.Application
 import com.pojianhuaidao.hc.connection.ConnectionController
 import com.pojianhuaidao.hc.connection.Phase
 import com.pojianhuaidao.hc.core.auth.AuthDiagnostics
+import com.pojianhuaidao.hc.core.auth.AuthCompatFlags
 import com.pojianhuaidao.hc.diagnostics.LogRecorder
 import com.pojianhuaidao.hc.location.CarLocationFeed
 import com.pojianhuaidao.hc.platform.log.Log
@@ -62,6 +63,9 @@ class HiCarApp : Application() {
     private val surfacer by lazy { ProjectionSurfacer(this) }
 
     override fun onCreate() {
+        // 0.3.64 A/B 双包：认证库外层 oper_type 与取证日志由构建计划注入，见 AuthCompatFlags。
+        AuthCompatFlags.hiChainOperType = BuildConfig.HICHAIN_OPER_TYPE
+        AuthCompatFlags.forensicLogging = BuildConfig.FORENSIC_LOGGING
         super.onCreate()
         // 一启动就开始记自己的日志（「设置 → 诊断 → 导出诊断日志」用），越早越能把启动过程记全。
         LogRecorder.start(this)
