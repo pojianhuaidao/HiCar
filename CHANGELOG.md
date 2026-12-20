@@ -1,3 +1,17 @@
+## 0.3.62（免码回连 17：STS 证明签名口径可轮换，试遍一轮再冷却）
+
+现场日志：`hicar-diagnostics-20261220-153523.txt`（12-20 15:33～15:35，HiCar 0.3.61 release，车机 UNISOC uis7870sc_2h10_nosec，Android 13）。
+
+这一版先确认「退出后把热点开回来」已经通了（15:35:14 `ALREADY_ON`，热点已开回），剩下的是回连本身：第一轮 PIN 配对与投屏全通，第二轮手机 `has_pin=false` 走 `TRUSTED_RECONNECT`，车机回 STS-START 后手机直接 `0x8080 / errorCode=17`（验本机证明失败）。本机这份证明按官方 `generate_sts_response_sign` 口径签（`epk_self + id_self + epk_peer + id_peer`，原文直签，id 用 64 字节 ASCII 十六进制），离线用本机公钥自验通过，说明不是「自己跟自己矛盾」，而是手机按另一套口径在验。
+
+- 变更（签名口径参数化）：新增 `core/auth/.../hichain/StsProofVariants.kt`，把证明签名拆成可轮换的 6 套口径：直签/预哈希 × ASCII id/二进制 id × 官方拼接/公钥成对在前。变体 0 就是 0.3.31 以来的现行口径，行为不变。
+- 变更（签名接入）：`StsServer.startResponse` 改用 `StsProofVariants.buildProof(...)`；`rawProof = false` 时固定走历史 SHA-256 口径（`StsProofVariants.HISTORY`），测试向量与离线复算不受轮换影响。
+- 变更（拒 17 后换口径而不是立刻冷却）：`WirelessController` 收到 `Peer(17)` 时把口径推进一格并落盘（`WirelessPreferences.stsProofVariant`），重新连接即按新口径签名；**试遍 6 套仍被拒**才回到原来的 10 分钟 17 冷却。两次拒绝间隔超过 5 分钟视为新一轮，计数归零。
+- 变更（认证通过即锁定）：`SessionEvent.Authenticated` 时把当前口径锁定在这台车上并清零计数，避免下次偶发被拒时误判「本轮已试过 N 套」直接进冷却。
+- 日志：`STS 证明签名口径：…（来自上次落盘值）`／`签名口径=… 变体=#n(raw,id=ascii,self-first)`／`STS 证明签名口径轮换：… → …（手机拒了本机证明，第 x/6 套）`／`还有口径没试完（x/6）：不设 17 冷却…`／`全部 6 套签名口径都被手机拒过：进 17 冷却…`／`STS 证明签名口径已锁定：…（手机认证通过）`。
+- 测试：新增 `StsProofVariantsTest`（88 项全绿），钉死轮换取模、变体 0 与历史口径的拼法、二进制 id 的长度。
+- 未动：热点开关（0.3.61 已修好）、配对记录保留与待重配策略、投屏链路。
+
 ## 0.3.57（无线方式写死 WiFi 直连组 + 连接自动开 WiFi、结束自动开热点）
 
 0.3.56 之前一直在「车机热点优先复用、不通才切直连一次」上打补丁，车主仍要理解两条路的区别。

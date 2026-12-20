@@ -317,8 +317,17 @@ internal class StsServer(
         Arrays.fill(shared, 0)
 
         // 0.3.31：官方口径直接签原文，历史口径先 SHA-256；两端口径必须一致，见 rawProof。
-        val proof = selfEphemeralPublic + selfId + peerEphemeralPublic + peerId
-        val signed = if (rawProof) proof else Sha256.digest(proof)
+        // 0.3.62：口径按变体轮换，见 StsProofVariants——手机每拒一次 17 就换一套再试，
+        // 变体 0 就是 0.3.31 以来的现行口径（raw + ASCII id + 本端在前），其余为候选口径。
+        val variant = if (rawProof) StsProofVariants.current else StsProofVariants.HISTORY
+        val proof = StsProofVariants.buildProof(
+            selfEphemeralPublic = selfEphemeralPublic,
+            selfId = StsProofVariants.encodeId(selfId, variant),
+            peerEphemeralPublic = peerEphemeralPublic,
+            peerId = StsProofVariants.encodeId(peerId, variant),
+            variant = variant,
+        )
+        val signed = if (StsProofVariants.isRaw(variant)) proof else Sha256.digest(proof)
         val signature = identity.sign(signed)
         val authData = encryptPayload(sessionKey, signature, peerChallenge, random)
         if (base.state == ProtocolState.INIT) {
@@ -330,7 +339,8 @@ internal class StsServer(
         startResponseSent = true
         // 全量诊断：把本机这一步用到的全部输入与产出落日志，供离线复算（见 AuthDiagnostics）。
         AuthDiagnostics.emit(
-            "STS-START 签名口径=${if (rawProof) "raw" else "sha256"} " +
+            "STS-START 签名口径=${if (StsProofVariants.isRaw(variant)) "raw" else "sha256"} " +
+                "变体=${StsProofVariants.describe(variant)} " +
                 "selfId(${selfId.size}B)=${selfId.diagHex()} " +
                 "peerId(${peerId.size}B)=${peerId.diagHex()} " +
                 "selfEpk(${selfEphemeralPublic.size}B)=${selfEphemeralPublic.diagHex()} " +

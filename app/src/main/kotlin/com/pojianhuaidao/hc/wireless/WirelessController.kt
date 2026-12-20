@@ -29,6 +29,7 @@ import com.pojianhuaidao.hc.core.auth.AuthFailure
 import com.pojianhuaidao.hc.core.auth.AuthMode
 import com.pojianhuaidao.hc.core.auth.isPeerProofRejected
 import com.pojianhuaidao.hc.core.auth.isStalePairingRejected
+import com.pojianhuaidao.hc.core.auth.hichain.StsProofVariants
 import com.pojianhuaidao.hc.core.common.identity.HostIdentity
 import com.pojianhuaidao.hc.core.hisight.AccessUnit
 import com.pojianhuaidao.hc.core.hisight.AccessUnitSink
@@ -200,6 +201,13 @@ class WirelessController(
     private val wirelessPrefs = WirelessPreferences(app)
     private val networkPrefs = WirelessNetworkPreferences(app)
 
+    init {
+        // 0.3.62：把上次落盘的 STS 证明签名口径同步进认证核心（它不持有 Context，只能由这里喂）。
+        val variant = wirelessPrefs.stsProofVariant
+        StsProofVariants.current = variant
+        Log.i(TAG, "STS 证明签名口径：${StsProofVariants.describe(variant)}（来自上次落盘值）")
+    }
+
     /** 「退出后恢复车机 WiFi」：连接结束后复查车机 WiFi，安卓 10 起打不开时 [WifiRestorer.needsUser] 给无线页显示提示。 */
     internal val wifiRestore = WifiRestorer(app, handler, { networkPrefs.restoreWifiOnExit }) { Log.i(TAG, it) }
 
@@ -244,6 +252,17 @@ class WirelessController(
      * （用户下次上车本来就该试一次，光凭内存里的时间戳判死会让免码回连永远起不来）。
      */
     private var pairingRejectedAt = 0L
+
+    /**
+     * 0.3.62：本轮已经试过几套 STS 证明签名口径（见 `StsProofVariants`）。
+     *
+     * 手机每拒一次 17 就换一套口径并加一；试满 [StsProofVariants.COUNT] 套仍被拒，说明不是口径问题，
+     * 这才回到旧的 17 冷却。两次拒绝间隔超过 [PROOF_VARIANT_WINDOW_MS] 视为新一轮，计数归零。
+     */
+    private var proofVariantTries = 0
+
+    /** 0.3.62：上一次轮换口径的时刻（elapsedRealtime），用于判断是否算同一轮。 */
+    private var proofVariantTriedAt = 0L
 
     /**
      * 热点提前开好：认证通过才申请时正赶上手机关掉自己的热点、车机 WiFi 刚断，实测安卓 10 车机上系统一直不回话。
@@ -1843,6 +1862,12 @@ class WirelessController(
                 recordPeerConnected(current, event.peerAuthId)
                 // 0.3.22：认证已经跑通，上一轮失败时自动开的补配对入口就可以收了（广播一直开着会让手机反复看到可配对设备）。
                 closeAutoLePairing("认证已跑通")
+                // 0.3.62：这一套签名口径手机认了，就把它锁定在这台车上，并把轮换计数清零。
+                // 不清零的话，下次再被拒会以为「本轮已经试过 N 套」，可能一次就跳进 17 冷却。
+                if (proofVariantTries != 0) {
+                    proofVariantTries = 0
+                    Log.i(TAG, "STS 证明签名口径已锁定：${StsProofVariants.describe(StsProofVariants.current)}（手机认证通过）")
+                }
             }
             // 0.3.54：正在等车主在手机上输连接码——这时卡的是人，不计入「热点不通」的等待（[startHotspotWatch]）。
             is SessionEvent.AuthStarted -> {
@@ -2146,8 +2171,33 @@ class WirelessController(
             // 冷却只对真正的 Peer(17) 生效：NotTrusted（本机压根没这台手机的记录）照旧走退避重开，
             // 那是「还没配上」，不是「被手机拒了」。
             if (reason.failure.isPeerProofRejected) {
-                pairingRejectedAt = SystemClock.elapsedRealtime()
-                Log.i(TAG, "进 17 冷却 ${PAIRING_REJECT_COOLDOWN_MS} 毫秒：后台不再自动拨这台手机，等用户手动触发回连")
+                // 0.3.62：手机拒的是「本机这份证明」，签名口径对不上就会一直 17。
+                // 换下一套口径、落盘，让后面的重开按新口径签名——试遍一轮之前不设冷却，
+                // 冷却的本意是「别拿同一套口径反复撞」，不是「不许试下一套」。
+                val before = StsProofVariants.current
+                val after = StsProofVariants.next(before)
+                wirelessPrefs.stsProofVariant = after
+                StsProofVariants.current = after
+                val now = SystemClock.elapsedRealtime()
+                if (now - proofVariantTriedAt > PROOF_VARIANT_WINDOW_MS) proofVariantTries = 0
+                proofVariantTriedAt = now
+                proofVariantTries++
+                Log.i(
+                    TAG,
+                    "STS 证明签名口径轮换：${StsProofVariants.describe(before)} → ${StsProofVariants.describe(after)}" +
+                        "（手机拒了本机证明，第 $proofVariantTries/${StsProofVariants.COUNT} 套）",
+                )
+                if (proofVariantTries >= StsProofVariants.COUNT) {
+                    pairingRejectedAt = now
+                    proofVariantTries = 0
+                    Log.i(
+                        TAG,
+                        "全部 ${StsProofVariants.COUNT} 套签名口径都被手机拒过：进 17 冷却 ${PAIRING_REJECT_COOLDOWN_MS} 毫秒，" +
+                            "不再自动拨这台手机，等用户手动触发或手机端删记录重配",
+                    )
+                } else {
+                    Log.i(TAG, "还有口径没试完（$proofVariantTries/${StsProofVariants.COUNT}）：不设 17 冷却，按退避继续换口径重试")
+                }
             } else {
                 Log.i(TAG, "本机没有这台手机的信任记录（NotTrusted）：照旧退避重开等它重新配对")
             }
@@ -2454,6 +2504,12 @@ class WirelessController(
          * 取 10 分钟：手机端「删掉这台车机再重配」通常就是个把分钟的事，短了会在用户操作的中途又自动撞一次 17。
          */
         const val PAIRING_REJECT_COOLDOWN_MS = 10 * 60_000L
+
+        /**
+         * 0.3.62：两次 17 间隔超过这个时长就算「新一轮」——用户中间可能重启过手机、重新配过对，
+         * 口径该从头再试一遍，不能因为几天前试过就把所有口径都算作已试。
+         */
+        const val PROOF_VARIANT_WINDOW_MS = 5 * 60_000L
 
         /** 连接串发给手机后等这么久再抓网络现场：手机要先关联上热点、再拿地址，抓早了什么都没有。 */
         const val SNAPSHOT_DELAY_MS = 6_000L

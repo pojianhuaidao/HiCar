@@ -32,6 +32,17 @@ class WirelessPreferences(context: Context) {
         set(@Suppress("UNUSED_PARAMETER") value) = Unit
 
     /**
+     * 0.3.62：STS 服务端证明签名口径变体（见 `StsProofVariants`）。
+     *
+     * 手机以 `0x8080 / errorCode=17` 拒掉本机证明后，上层把这里推进一格，下一次连接就用
+     * 下一套口径重试；哪套口径让会话跑起来，就把那个值锁在这里固定使用。
+     * 落盘保存，免得每次重开车机都从第 0 号口径重头试。
+     */
+    var stsProofVariant: Int
+        get() = prefs.getInt(KEY_STS_PROOF_VARIANT, 0)
+        set(value) = prefs.edit { putInt(KEY_STS_PROOF_VARIANT, value) }
+
+    /**
      * 关闭有线（默认关，即有线照常检测）：开着时整个应用不再检测、不再开始有线——插线不移交、不判断是否真插线、
      * 不要求 VPN，只用无线（[wiredOnly] 是反过来的旧开关，设置在界面上已移除）。
      */
@@ -463,6 +474,9 @@ class WirelessPreferences(context: Context) {
         private const val KEY_CAR_HOTSPOT_REBUILD = "car_hotspot_rebuild"
         private const val KEY_CONNECT_ON_BLUETOOTH = "connect_on_bluetooth"
         private const val KEY_AUTO_RECONNECT = "auto_reconnect"
+
+    /** 0.3.62：STS 证明签名口径变体，见 [stsProofVariant]。 */
+    private const val KEY_STS_PROOF_VARIANT = "sts_proof_variant"
 
         /** 自动判定用的「热点模式卡在手机没连车机端口」记号（时间戳，0 或没有 = 没发生过）。 */
         private const val KEY_HOTSPOT_JOIN_FAILED_AT = "hotspot_join_failed_at"
