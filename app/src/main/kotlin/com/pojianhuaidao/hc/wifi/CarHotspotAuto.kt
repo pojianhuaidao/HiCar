@@ -199,8 +199,8 @@ class CarHotspotAuto(
         const val RETRY_MILLIS = 15_000L
         const val RETRY_LIMIT = 8
 
-        /** 连 ADB（几秒）+ 小程序最多 10 秒，再留一点。 */
-        const val OPEN_WAIT_MILLIS = 14_000L
+        /** 连 ADB（几秒）+ 小程序最多 15 秒（0.3.60 起多试一条 cmd 退路），再留一点。 */
+        const val OPEN_WAIT_MILLIS = 18_000L
 
         private const val QUEUED = 0
         private const val RUNNING = 1
