@@ -296,7 +296,12 @@ class WirelessController(
         val bluetoothState = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 val on = intent?.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR) == BluetoothAdapter.STATE_ON
-                if (on) post { refreshIdleStatus("蓝牙打开了") }
+                if (on) post {
+                    refreshIdleStatus("蓝牙打开了")
+                    // 0.3.67：车机蓝牙服务重启（onBluetoothServiceDown → Up）会把这次连接里已经开好的广播和
+                    // GATT 服务端一并带走，手机上搜不到车机。服务回来就重发一次，不然这趟连接只能干等。
+                    attempt?.beacon?.restart("蓝牙打开了")
+                }
             }
         }
         try {

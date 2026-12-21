@@ -231,6 +231,22 @@ internal class ReconnectBeaconMachine(
         return out
     }
 
+    /**
+     * 系统蓝牙服务重启（广播和 GATT 服务端都随服务没了）：把已经关掉/失败的状态放回起点，
+     * 让调用方接着调 [onListenerReady] 重走一遍。正在发的不动（只在关着时收尾，避免平白断一次广播）。
+     */
+    fun restart(): List<Action> {
+        val out = ArrayList<Action>(4)
+        cancelTimer(out)
+        stopAdvertising(out)
+        closeGatt(out)
+        if (phase != Phase.IDLE) {
+            phase = Phase.IDLE
+            reopening = false
+        }
+        return out
+    }
+
     private fun startAdvertising(newSequence: Boolean, out: MutableList<Action>) {
         if (newSequence || sequence == NO_SEQUENCE) sequence = nextSequence()
         phase = Phase.STARTING

@@ -60,6 +60,16 @@ internal class ReconnectBeacon(
         run(machine.stop())
     }
 
+    /**
+     * 0.3.67：系统蓝牙服务重启回来（日志里的 onBluetoothServiceDown → 0.4 秒后 Up）之后，这次的 GATT 服务端和
+     * 广播都已经随服务作废，手机上搜不到车机也就回连不上。这里收掉旧对象重开一遍，让手机还能发现车机。
+     */
+    fun restart(reason: String) {
+        log("蓝牙服务重启回来，重新发广播：$reason")
+        run(machine.restart())
+        run(machine.onListenerReady())
+    }
+
     private fun run(actions: List<Action>) {
         for (action in actions) execute(action)
     }

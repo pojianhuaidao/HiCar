@@ -1,3 +1,24 @@
+## 0.3.67（恢复「能连」：蓝牙服务重启不再把整趟连接判死，广播随服务重建）
+
+现场：`hicar-diagnostics-20261221-183249.txt`，18:32 点「开始连接」后，18:32:34.857 系统 `onBluetoothServiceDown`
+（车机 UNISOC 7870 Android 13 的蓝牙服务偶发重启），卡在 `accept()` 的控制通道立刻抛 IOException，被
+`isBluetoothOff()` 判成「蓝牙已关闭，不再等连接」→ 上层 `onIoError` → 停广播、状态回到 IDLE；而 18:32:35.369
+`onBluetoothServiceUp` 说明服务 0.5 秒后就回来了，但监听、广播、GATT 服务端都没了，手机再也发现不到车机。
+这就是「以前至少还能连，现在连都连不上」的直接原因——不是连接能力退化，是这条把临时掉线当永久失败的旧逻辑（0.3.50 为修蓝牙关闭误报加的）。
+
+- 变更（控制通道不再一掉线就放弃）：`RfcommServer.run()` 改成循环；`accept()` 因蓝牙掉线抛错时，撤掉旧监听、
+  等蓝牙回来（`awaitBluetoothBack()`，200 ms 轮询，最多等 30 秒）再重开监听接着收连接。0.4 秒的服务重启
+  现在只是等一下，不再结束整趟连接。真的关掉超过 30 秒、或反复掉 5 次才报「蓝牙关闭超过 30 秒，不再等连接」。
+- 变更（通道号变化重报）：重开监听后若 RFCOMM 通道号与上次不同，重新 `onListening(channel)`，避免手机还按旧通道连。
+- 变更（广播随服务重建）：`ReconnectBeaconMachine.restart()` + `ReconnectBeacon.restart()`；`WirelessController`
+  收到 `ACTION_STATE_CHANGED == STATE_ON` 且这趟连接还在时调用，把随蓝牙服务作废的 GATT 服务端和广播重新开一遍，
+  手机仍能发现并回连。以前这里只刷新空闲说明，什么都不重建。
+- 未动：STS 签名口径（0.3.62 定案）、认证报文 `oper_type`、配对记录保留策略、热点开关、WiFi 直连组写死、投屏链路、
+  近场自检（0.3.66 只留在诊断里，不影响连接）。
+- 判定口径：装 0.3.67-A 后点开始连接（车机蓝牙若中途重启不必手动重开会话），能走到 PIN 配对/认证即恢复；
+  0.3.66 的取证结论（第三方走不了 NearbySocket 正路）仅作背景，继续用自建 RFCOMM。
+- 版本 `0.3.67-A`，versionCode 367。归档：`output/0.3.67/HiCar-0.3.67-A-release.apk`。
+
 ## 0.3.66（近场服务绑定被拒的权限取证，诊断增强，不动业务逻辑）
 
 背景：0.3.65-A 自检确认系统近场包 `com.huawei.nearby` 8.0.4.600 已安装、`com.huawei.nearby.NearbyService`
