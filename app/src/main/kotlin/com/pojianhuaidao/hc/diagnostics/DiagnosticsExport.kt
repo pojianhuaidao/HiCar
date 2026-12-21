@@ -141,6 +141,12 @@ internal object DiagnosticsExport {
             writer.write(DiagnosticsReport.redact(line))
             writer.write("\n")
         }
+        // 0.3.66：近场服务自检单独成段。自检写在设置页里跑一次就有，导出时不用重跑（重跑要几秒且会再试绑一次）。
+        NearbyServiceProbe.lastReport(app)?.let { probe ->
+            writer.write(DiagnosticsReport.section("近场服务自检（最近一次在设置里跑的结果）"))
+            writer.write(probe)
+            if (!probe.endsWith("\n")) writer.write("\n")
+        }
         LogRecorder.crashFile()?.let {
             writer.write(DiagnosticsReport.section("上次崩溃的记录"))
             copy(it, writer)

@@ -1,3 +1,19 @@
+## 0.3.66（近场服务绑定被拒的权限取证，诊断增强，不动业务逻辑）
+
+背景：0.3.65-A 自检确认系统近场包 `com.huawei.nearby` 8.0.4.600 已安装、`com.huawei.nearby.NearbyService`
+`exported=true, enabled=true`，但 `bindService` 被 `SecurityException: Not allowed to bind to service` 拒绝。
+拒绝点在绑定权限校验阶段，只凭 `exported=true` 判断不了能不能走 NearbySocket 正路，必须先拿到服务权限名与保护级别。
+
+- 变更 `NearbyServiceProbe`：新增服务权限取证，输出 `serviceInfo.permission` 权限名、`protectionLevel`
+  （基本级别 + system/vendorPrivileged 等标志位）、本应用 `checkSelfPermission` 结果、清单是否声明该权限。
+- 新增签名对比：本应用与近场包签名摘要（SHA-256 前 16 位），用于判断 signature 级权限有没有可能拿到。
+- 新增 shell 取证段：经本机 ADB（127.0.0.1:5555，`ask=false` 不弹授权框，只读命令）导出
+  `pm list packages | grep -i nearby`、`pm list permissions -f | grep -i nearby`、
+  `dumpsys package com.huawei.nearby` 中的 service / permission / exported 行，最多留 6000 字符。
+- 新增自动判定：signature/privileged → NearbySocket 正路走不通；normal/dangerous → 申请后可再试。
+- 自检结果落 `filesDir/nearby-probe.txt`；诊断日志导出新增「近场服务自检」段，带最近一次结果，不必重跑。
+- 版本 `0.3.66-A`，versionCode 366。归档：`output/0.3.66/HiCar-0.3.66-A-release.apk`。
+
 ## 0.3.64（免码回连 17：按原厂 JSON oper_type 对齐，出 A/B 双包待现场定案）
 
 定位依据：原厂 `HUAWEI HiCar_2.1.apk` 逆向（`docs/原厂HiCar-2.1协议逆向结论-20261220.md`）。

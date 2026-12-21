@@ -64,8 +64,8 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         // versionCode = 主版本 × 10000 + 次版本 × 100 + 补丁号。
-        versionCode = 365
-        versionName = "0.3.65-$buildPlan"
+        versionCode = 366
+        versionName = "0.3.66-$buildPlan"
         // A 包：认证库外层 oper_type 对齐原厂 HiCar 2.1 的 hichain 通道（2；原厂 3 是 dmsdp retry）。
         // B 包：同一口径再加收发原文与 connect_failed_reason / dmsdp_retry_result 取证。
         buildConfigField("int", "HICHAIN_OPER_TYPE", "2")
