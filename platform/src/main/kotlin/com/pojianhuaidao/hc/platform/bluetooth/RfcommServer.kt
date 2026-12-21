@@ -144,15 +144,21 @@ class RfcommServer(
                 if (!connectionClosed) socket = client
                 !connectionClosed
             }
-            if (!accepted) return closeQuietly(client)
-        val address = try {
-            client.remoteDevice?.address
-        } catch (e: RuntimeException) {
-            null
-        } ?: ""
-        daemon("$threadName-write") { writeLoop(client) }
-        if (!isConnectionClosed()) events.onAccepted(address)
-        readLoop(client)
+            if (!accepted) {
+                closeQuietly(client)
+                continue
+            }
+            val address = try {
+                client.remoteDevice?.address
+            } catch (e: RuntimeException) {
+                null
+            } ?: ""
+            daemon("$threadName-write") { writeLoop(client) }
+            if (!isConnectionClosed()) events.onAccepted(address)
+            // 一条连接就够（这个端点只服务一条通道），读完就地收尾，不再回头等新连接。
+            readLoop(client)
+            return
+        }
     }
 
     /** 蓝牙是不是被关了（适配器没开、或系统把蓝牙服务停了）。读不到状态时按没关处理。 */
