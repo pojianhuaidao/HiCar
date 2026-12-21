@@ -8,4 +8,8 @@
     <string name="settings_diag_exporting">正在导出…</string>
     <string name="settings_diag_saved">已保存：%1$s。报告问题时把这个文件附上（可以用车机的文件管理拷到 U 盘再上传）。</string>
     <string name="settings_diag_failed">没导出来：%1$s</string>
+    <string name="settings_diag_nearby_probe">近场通道自检</string>
+    <string name="settings_diag_nearby_probe_hint">查本机能不能绑上系统的华为近场服务。手机只把蓝牙通道交给这个服务，绑不上就是「认证前手机就关闭蓝牙通道」的原因。只读检查，不改设置，几秒出结果，不用连电脑。</string>
+    <string name="settings_diag_nearby_probe_button">开始自检</string>
+    <string name="settings_diag_nearby_probe_busy">自检中…</string>
 </resources>

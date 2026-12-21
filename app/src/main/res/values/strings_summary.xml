@@ -34,4 +34,6 @@
     <string name="settings_audio_media_stream_summary">一般留「自动」</string>
 
     <string name="settings_diag_export_summary">遇到问题时导出，反馈时附上</string>
+
+    <string name="settings_diag_nearby_probe_summary">车机能不能接手机的蓝牙通道</string>
 </resources>
