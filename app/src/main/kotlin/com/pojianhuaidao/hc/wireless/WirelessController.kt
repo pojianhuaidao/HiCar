@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.pojianhuaidao.hc.IdentityLoader
+import com.pojianhuaidao.hc.core.auth.hichain.StsProofVariants
 import com.pojianhuaidao.hc.HiCarApp
 import com.pojianhuaidao.hc.audio.AudioOutput
 import com.pojianhuaidao.hc.audio.MicPermission
@@ -147,6 +148,11 @@ class WirelessController(
     }
 
     private val app: Context = context.applicationContext ?: context
+
+    init {
+        // 0.3.61：把上次用的 STS 证明签名口径读回来（手机 17 拒一次换一格，见 [StsVariantStore]）。
+        StsVariantStore.restore(app)
+    }
 
     /** 「连接时暂停车机 WiFi 扫描」；单元测试里没有应用对象时为 null。 */
     private val scanPause: ScanPause? get() = (app as? HiCarApp)?.scanPause
@@ -2177,10 +2183,13 @@ class WirelessController(
                 pairingRejectedAt = SystemClock.elapsedRealtime()
                 // 0.3.60：连拒次数决定这次退多久，第 1 次只退 1 分钟，别让车主当场补配完还干等着。
                 pairingRejectStreak++
+                // 0.3.61：手机拒掉的是本机这套证明签名口径——换下一套，下次回连按新口径签（STS-START 日志里能看到变体号）。
+                // 8 套（id 编码 × 拼接顺序 × 是否预哈希）走完一轮还不通，说明 17 不在口径上。
+                val nextVariant = StsVariantStore.advance(app)
                 Log.i(
                     TAG,
                     "进 17 冷却 ${pairingRejectCooldownMillis()} 毫秒（第 $pairingRejectStreak 次被拒）：" +
-                        "后台不再自动拨这台手机，等用户手动触发回连",
+                        "后台不再自动拨这台手机，等用户手动触发回连；STS 证明签名口径换到 ${StsProofVariants.describe(nextVariant)}",
                 )
                 // 0.3.60：补配对入口按周期重播，覆盖整个冷却期——车主晚拿出手机也还能扫到 0x180F。
                 startPairingEntranceReplay()

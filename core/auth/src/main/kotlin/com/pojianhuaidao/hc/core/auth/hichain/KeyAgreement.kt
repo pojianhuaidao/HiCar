@@ -317,8 +317,16 @@ internal class StsServer(
         Arrays.fill(shared, 0)
 
         // 0.3.31：官方口径直接签原文，历史口径先 SHA-256；两端口径必须一致，见 rawProof。
-        val proof = selfEphemeralPublic + selfId + peerEphemeralPublic + peerId
-        val signed = if (rawProof) proof else Sha256.digest(proof)
+        // 0.3.61：具体口径由 [StsProofVariants] 决定（id 编码 / 拼接顺序 / 是否预哈希），被 17 一次换一格。
+        val variant = if (rawProof) StsProofVariants.current else StsProofVariants.HISTORY
+        val proof = StsProofVariants.buildProof(
+            selfEphemeralPublic = selfEphemeralPublic,
+            selfId = selfId,
+            peerEphemeralPublic = peerEphemeralPublic,
+            peerId = peerId,
+            variant = variant,
+        )
+        val signed = if (StsProofVariants.isRaw(variant)) proof else Sha256.digest(proof)
         val signature = identity.sign(signed)
         val authData = encryptPayload(sessionKey, signature, peerChallenge, random)
         if (base.state == ProtocolState.INIT) {
@@ -330,7 +338,7 @@ internal class StsServer(
         startResponseSent = true
         // 全量诊断：把本机这一步用到的全部输入与产出落日志，供离线复算（见 AuthDiagnostics）。
         AuthDiagnostics.emit(
-            "STS-START 签名口径=${if (rawProof) "raw" else "sha256"} " +
+            "STS-START 签名口径=${StsProofVariants.describe(variant)} " +
                 "selfId(${selfId.size}B)=${selfId.diagHex()} " +
                 "peerId(${peerId.size}B)=${peerId.diagHex()} " +
                 "selfEpk(${selfEphemeralPublic.size}B)=${selfEphemeralPublic.diagHex()} " +
