@@ -109,6 +109,7 @@ class RfcommServer(
      * 开一次监听并等一条连接。返回 null 表示这条监听已经结束；返回原因字符串表示等连接时系统把监听
      * 打断了（蓝牙被关、蓝牙服务重启、对端异常断开），由 [run] 等蓝牙回来后重开。
      */
+    @SuppressLint("MissingPermission")
     private fun serveOnce(): String? {
         val opened = try {
             adapter.listenUsingInsecureRfcommWithServiceRecord(serviceName, uuid)
