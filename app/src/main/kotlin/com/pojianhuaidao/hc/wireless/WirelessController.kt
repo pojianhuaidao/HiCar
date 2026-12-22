@@ -246,6 +246,23 @@ class WirelessController(
     private var pairingRejectedAt = 0L
 
     /**
+     * 0.3.60：这一趟被手机以 17 连拒了几次（只在内存里，和 [pairingRejectedAt] 一起清零）。
+     *
+     * 冷却时长按次数分级：第 1 次只退 [PAIRING_REJECT_COOLDOWN_FIRST_MS]（1 分钟，够车主在手机上删掉车机重配），
+     * 第 2 次起才退到 [PAIRING_REJECT_COOLDOWN_MS]（10 分钟）。以前一律 10 分钟，车主当场补配完也没法立刻重连。
+     */
+    private var pairingRejectStreak = 0
+
+    /**
+     * 0.3.60：17 冷却期内按 [LE_PAIRING_REPLAY_MS] 周期重播补配对入口。
+     *
+     * 0x180F 带名广播不是一直有效的：界面不可见超过 [LePairingSession.AWAY_LIMIT_MS] 入口会自己关掉，
+     * 车主这时候才拿出手机扫码就扫不到了。冷却期里按周期重新开一遍，等于让「补配对」这条入口覆盖整个冷却期。
+     */
+    private var lePairingReplayTask: Runnable? = null
+    private var lePairingReplayTimes = 0
+
+    /**
      * 热点提前开好：认证通过才申请时正赶上手机关掉自己的热点、车机 WiFi 刚断，实测安卓 10 车机上系统一直不回话。
      * 什么时候开、什么时候关见 [syncHotspotStandby]。
      */
@@ -711,6 +728,8 @@ class WirelessController(
         Log.i(TAG, "退出应用：停广播、停蓝牙入口、停定时重试、注销休眠监听；之后只在用户点「开始连接」时才邀请手机")
         cancelAutoRetry()
         cancelIdleSleepWatch()
+        // 0.3.60：退出应用就停掉 17 冷却期的补配对入口重播（用户明确要停，别再留广播出去）。
+        stopPairingEntranceReplay()
         sleepSignals?.let { signals ->
             try {
                 signals.stop()
@@ -1850,6 +1869,8 @@ class WirelessController(
                 recordPeerConnected(current, event.peerAuthId)
                 // 0.3.22：认证已经跑通，上一轮失败时自动开的补配对入口就可以收了（广播一直开着会让手机反复看到可配对设备）。
                 closeAutoLePairing("认证已跑通")
+                // 0.3.60：这一趟已经通了，17 冷却与连拒计数一起作废——下次失败重新从 1 分钟起算。
+                clearPairingReject("认证已跑通")
             }
             // 0.3.54：正在等车主在手机上输连接码——这时卡的是人，不计入「热点不通」的等待（[startHotspotWatch]）。
             is SessionEvent.AuthStarted -> {
@@ -2154,7 +2175,15 @@ class WirelessController(
             // 那是「还没配上」，不是「被手机拒了」。
             if (reason.failure.isPeerProofRejected) {
                 pairingRejectedAt = SystemClock.elapsedRealtime()
-                Log.i(TAG, "进 17 冷却 ${PAIRING_REJECT_COOLDOWN_MS} 毫秒：后台不再自动拨这台手机，等用户手动触发回连")
+                // 0.3.60：连拒次数决定这次退多久，第 1 次只退 1 分钟，别让车主当场补配完还干等着。
+                pairingRejectStreak++
+                Log.i(
+                    TAG,
+                    "进 17 冷却 ${pairingRejectCooldownMillis()} 毫秒（第 $pairingRejectStreak 次被拒）：" +
+                        "后台不再自动拨这台手机，等用户手动触发回连",
+                )
+                // 0.3.60：补配对入口按周期重播，覆盖整个冷却期——车主晚拿出手机也还能扫到 0x180F。
+                startPairingEntranceReplay()
             } else {
                 Log.i(TAG, "本机没有这台手机的信任记录（NotTrusted）：照旧退避重开等它重新配对")
             }
@@ -2171,13 +2200,17 @@ class WirelessController(
         maybeRetryWithDirect(current)
     }
 
-    /** 0.3.43：17 冷却还剩多少毫秒，0 表示没在冷却。 */
+    /** 0.3.43：17 冷却还剩多少毫秒，0 表示没在冷却。0.3.60 起按连拒次数分级取时长。 */
     private fun pairingRejectCooldownLeft(now: Long = SystemClock.elapsedRealtime()): Long {
         val rejectedAt = pairingRejectedAt
         if (rejectedAt == 0L) return 0L
-        val left = PAIRING_REJECT_COOLDOWN_MS - (now - rejectedAt)
+        val left = pairingRejectCooldownMillis() - (now - rejectedAt)
         return if (left > 0L) left else 0L
     }
+
+    /** 0.3.60：这次 17 该退多久——首次 1 分钟，第 2 次起 10 分钟。 */
+    private fun pairingRejectCooldownMillis(): Long =
+        if (pairingRejectStreak <= 1) PAIRING_REJECT_COOLDOWN_FIRST_MS else PAIRING_REJECT_COOLDOWN_MS
 
     /**
      * 0.3.43：用户亲自动手了（点「开始连接」/「新增」/ 调试回连），17 冷却当场作废。
@@ -2186,9 +2219,70 @@ class WirelessController(
      * 那也正是他要的证据，日志里有完整诊断行。
      */
     private fun clearPairingReject(why: String) {
+        stopPairingEntranceReplay()
         if (pairingRejectedAt == 0L) return
+        val streak = pairingRejectStreak
         pairingRejectedAt = 0L
-        Log.i(TAG, "解除 17 冷却（$why）：恢复自动连接手机")
+        pairingRejectStreak = 0
+        Log.i(TAG, "解除 17 冷却（$why）：恢复自动连接手机（本趟累计被拒 $streak 次，计数归零）")
+    }
+
+    /**
+     * 0.3.60：17 冷却期内周期重播补配对入口（0x180F 带名广播）。
+     *
+     * 只做一件事：冷却还在、入口却已经关了（界面不可见超过一分钟、或上一轮被别的动作关掉），就再开一遍。
+     * 冷却结束、车机休眠、退出应用、或者正在连接时一律不动——那条路已经在跑，重播只会打断它。
+     */
+    private fun startPairingEntranceReplay() {
+        stopPairingEntranceReplay()
+        lePairingReplayTimes = 0
+        val task = object : Runnable {
+            override fun run() {
+                lePairingReplayTask = null
+                val left = pairingRejectCooldownLeft()
+                if (left <= 0L) {
+                    Log.i(TAG, "17 冷却已结束：停止重播补配对入口（这一趟重播 $lePairingReplayTimes 次）")
+                    // 0.3.60：冷却到期主动收口再拨一次。手机侧删了车机重配、或系统自愈了，这一次就能直接连上；
+                    // 仍被 17 拒则计进下一档（10 分钟），不会再像 0.3.59 那样「冷却完就彻底不动，等人来点」。
+                    val last = wirelessPrefs.lastPhone
+                    if (!exitedByUser && sleeping == null && last != null && attempt == null && !waitingForUi) {
+                        Log.i(TAG, "17 冷却到期：主动收口再拨一次（若仍被拒进第 2 档冷却）")
+                        beginReconnect(last, "17 冷却到期收口", preemptWired = true)
+                    }
+                    return
+                }
+                if (exitedByUser) {
+                    Log.i(TAG, "已退出应用：停止重播补配对入口（这一趟重播 $lePairingReplayTimes 次）")
+                    return
+                }
+                if (sleeping != null) {
+                    // 休眠期间不发广播，但任务留着：亮屏/重新上电后冷却还没过就继续重播。
+                    Log.i(TAG, "车机休眠：暂停重播补配对入口（冷却还剩 $left 毫秒）")
+                    lePairingReplayTask = this
+                    handler.postDelayed(this, LE_PAIRING_REPLAY_MS)
+                    return
+                }
+                if (attempt != null || waitingForUi) {
+                    Log.i(TAG, "连接正在进行：本次不重播补配对入口（冷却还剩 $left 毫秒）")
+                } else if (autoLePairing == null) {
+                    lePairingReplayTimes++
+                    Log.i(TAG, "17 冷却期重播补配对入口（第 $lePairingReplayTimes 次，冷却还剩 $left 毫秒）")
+                    openAutoLePairing("17 冷却第 $lePairingReplayTimes 次重播", stalePairing = true)
+                } else {
+                    Log.i(TAG, "17 冷却期补配对入口还开着，本次不重播（冷却还剩 $left 毫秒）")
+                }
+                lePairingReplayTask = this
+                handler.postDelayed(this, LE_PAIRING_REPLAY_MS)
+            }
+        }
+        lePairingReplayTask = task
+        handler.postDelayed(task, LE_PAIRING_REPLAY_MS)
+    }
+
+    /** 0.3.60：停掉补配对入口的重播。 */
+    private fun stopPairingEntranceReplay() {
+        lePairingReplayTask?.let { handler.removeCallbacks(it) }
+        lePairingReplayTask = null
     }
 
     /**
@@ -2461,6 +2555,23 @@ class WirelessController(
          * 取 10 分钟：手机端「删掉这台车机再重配」通常就是个把分钟的事，短了会在用户操作的中途又自动撞一次 17。
          */
         const val PAIRING_REJECT_COOLDOWN_MS = 10 * 60_000L
+
+        /**
+         * 0.3.60：机器首次被 17 拒的冷却时长（分级冷却的第一档）。
+         *
+         * 一次成功配对之后紧接着被 17 拒，多半是手机侧那份车机记录已经失效（用户在手机上删过车机、
+         * 换过账号、清过 HiCar 数据）。这种情形车主当场就会去手机上删记录重配，1 分钟够他操作完，
+         * 再让他干等 10 分钟只会以为车机坏了。只有「1 分钟后又撞一次 17」才升级到 10 分钟。
+         */
+        const val PAIRING_REJECT_COOLDOWN_FIRST_MS = 60_000L
+
+        /**
+         * 0.3.60：17 冷却期内补配对入口的重播间隔。
+         *
+         * 取 20 秒：0x180F 带名广播靠蓝牙低功耗广告位发，手机离开界面一分钟就会走掉，
+         * 20 秒一次能保证车主随时拿出手机都能扫到，又不至于把广告位占死（同一时刻只留一个实例）。
+         */
+        const val LE_PAIRING_REPLAY_MS = 20_000L
 
         /** 连接串发给手机后等这么久再抓网络现场：手机要先关联上热点、再拿地址，抓早了什么都没有。 */
         const val SNAPSHOT_DELAY_MS = 6_000L
