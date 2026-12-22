@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 67425aee6b41b6be2f991b4754092804_c1a0c669e8e711f1961f525400f8a581
-    ReservedCode1: jlKEw9IYZ4UMQtvyTvHP+aCfaBqIcl2XgV6RTzrLuva8NKrcueRAD53yTqc4GT4qIcdVeT6vOSh2u6JPhT8ZIWDg+fJKnBaV9uGk/MQ5H/cj9WuIyUXCI2P5jd4jmDBNZBBB/5jEjpWk0hDjvatBT2trgl0lSVcDhacEkfZipAtKLQDApuzWBdEkq4Y=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 67425aee6b41b6be2f991b4754092804_c1a0c669e8e711f1961f525400f8a581
-    ReservedCode2: jlKEw9IYZ4UMQtvyTvHP+aCfaBqIcl2XgV6RTzrLuva8NKrcueRAD53yTqc4GT4qIcdVeT6vOSh2u6JPhT8ZIWDg+fJKnBaV9uGk/MQ5H/cj9WuIyUXCI2P5jd4jmDBNZBBB/5jEjpWk0hDjvatBT2trgl0lSVcDhacEkfZipAtKLQDApuzWBdEkq4Y=
----
-
 # openHC release 变体构建、签名与体积构成报告
 
 - 代码基线：`D:\project\openHC` main 分支 `8413733`（蓝牙地址全自动获取、移除车机蓝牙改名与热点写入）
@@ -82,4 +71,3 @@ $env:OPENHC_SIGNING="<signing.properties：storeFile/storePassword/keyAlias/keyP
 - 当前可直接安装的正式包为 11.32 MB（10.80 MiB），相较 debug 包 14.63 MiB 下降约 26%，体积已回落到与官方 0.2.6 同级水平。
 - 该包使用 Android Debug 证书签名，安装时若与官方包签名冲突，需先卸载官方版本再安装。
 - 若要进一步压缩体积，可开启 `isMinifyEnabled` + `shrinkResources`（需补全保留规则），预期还能再降 15%–25%，但会影响协议层反射/序列化路径，建议单独立项验证。
-*（内容由AI生成，仅供参考）*

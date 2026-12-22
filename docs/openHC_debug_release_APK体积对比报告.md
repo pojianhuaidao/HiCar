@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 67425aee6b41b6be2f991b4754092804_f0b8d55ee81711f1a20652540072b1e8
-    ReservedCode1: 46WEH13iNe9f/fPbTtk2EM9HLzH3oOMd1AWxp+hM8xaHamBZQ79aa7Xk9RZNvLzNqWoNTvH2S3peVp3etl/VTl+Yi3EMqyIW5E/kMBEiQtsdZ0NFEV13eV19OLRCZkAv3XtRr/UPL/2qdiem1PW9aGQ/OIatqfv0/2gu1nGADHQ5B4G0xJdTpow4VjQ=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 67425aee6b41b6be2f991b4754092804_f0b8d55ee81711f1a20652540072b1e8
-    ReservedCode2: 46WEH13iNe9f/fPbTtk2EM9HLzH3oOMd1AWxp+hM8xaHamBZQ79aa7Xk9RZNvLzNqWoNTvH2S3peVp3etl/VTl+Yi3EMqyIW5E/kMBEiQtsdZ0NFEV13eV19OLRCZkAv3XtRr/UPL/2qdiem1PW9aGQ/OIatqfv0/2gu1nGADHQ5B4G0xJdTpow4VjQ=
----
-
 # openHC debug / release APK 体积对比报告
 
 - 项目：`D:\project\openHC`（versionName 0.2.6，versionCode 206，compileSdk 36）
@@ -109,4 +98,3 @@ debug 独有 zip 条目（55 项）未压缩合计 13.48 MB、压缩 5.39 MB，�
 
 - 构建：`temp\build_openhc_release.ps1`（后台跑 gradlew 并写日志 `temp\build_log_release.txt`）
 - 分析：`temp\apk_diff.py`（分类体积/条目差异）、`temp\apk_dex_per.py`（按 dex 与包的类分布）、`temp\apk_compose_sub.py`（Compose 子包与每类平均字节）
-*（内容由AI生成，仅供参考）*
