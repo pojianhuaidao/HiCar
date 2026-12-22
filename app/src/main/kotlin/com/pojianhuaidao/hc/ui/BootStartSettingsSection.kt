@@ -29,7 +29,6 @@ import com.pojianhuaidao.hc.startup.BootOutcome
 import com.pojianhuaidao.hc.startup.BootRecord
 import com.pojianhuaidao.hc.startup.BootStart
 import com.pojianhuaidao.hc.startup.BootStartPolicy
-import com.pojianhuaidao.hc.trust.PeerRecord
 import com.pojianhuaidao.hc.wireless.WirelessNetworkPlan
 import java.text.DateFormat
 import java.util.Date
@@ -43,9 +42,6 @@ import java.util.Date
 @Composable
 internal fun BootStartSettingsSection(
     autoConnect: Boolean = false,
-    devices: List<PeerRecord> = emptyList(),
-    onAddDevice: () -> Unit = {},
-    onForgetDevice: (PeerRecord) -> Unit = {},
     extraRows: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -105,8 +101,7 @@ internal fun BootStartSettingsSection(
         else -> null
     }
 
-    // 第一组「已连接设备」：连过一次的手机记在这里，右上角「新增」去首页用二维码和连接码配对。
-    ConnectedDevicesSection(devices = devices, onAddDevice = onAddDevice, onForgetDevice = onForgetDevice)
+    // 0.3.59：「已连接设备」从这一页搬到设置目录的第一类「已配对手机」，这里不再重复出一次。
 
     SettingsGroup(stringResource(R.string.settings_boot_title)) {
         SwitchRow(

@@ -624,7 +624,8 @@ class WirelessController(
             false
         }
         if (removed) Log.i(TAG, "删掉一台已连过的手机：元数据与配对记录都清了，车机本机身份没动")
-        onDone(removed)
+        // 0.3.59：回调回主线程——设置页在回调里让「已配对手机」列表重读，Compose 状态只能在主线程改。
+        mainHandler.post { onDone(removed) }
     }
 
     /** 投屏视图换算好的触摸（主线程）。回控就绪前不发；发送在协议线程上做，异常就地接住。 */

@@ -400,6 +400,7 @@ class FileTrustStore private constructor(
         return memory.snapshot().peers.map { peer ->
             val hex = peer.authId.toHex()
             val record = records[hex]
+            val meta = pairingMeta[hex]
             // 待重配的也列出来（用户要能看到并删掉），只是带上标记，界面显示成「需要重新配对」。
             PeerRecord(
                 authId = hex,
@@ -407,6 +408,9 @@ class FileTrustStore private constructor(
                 address = record?.address,
                 lastConnectedAt = record?.lastConnectedAt ?: 0L,
                 reconnectPending = hex in reconnectPending,
+                // 0.3.59：配对写入时刻 / 真机确认时刻直接并进这条记录，设置页「已配对手机」不用再单独查一遍。
+                pairingWrittenAt = meta?.writtenAt,
+                pairingVerifiedAt = meta?.verifiedAt,
             )
         }.sortedByDescending { it.lastConnectedAt }
     }

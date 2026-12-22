@@ -18,6 +18,13 @@ class PeerRecord(
     val lastConnectedAt: Long = 0L,
     /** 手机拒过免码回连（`Peer(17)`）：这台设备要先重新配对，界面显示成「需要重新配对」。 */
     val reconnectPending: Boolean = false,
+    /**
+     * 0.3.59：这条配对记录写进信任库的墙钟毫秒（来自 `pairing-meta.txt`，不落在这里的 tsv 里）。
+     * 只用于「已配对手机」页显示，丢了就是那一行留空，不影响信任判定。
+     */
+    val pairingWrittenAt: Long? = null,
+    /** 0.3.59：当前有效的真机确认时刻；null 表示写下记录但还没被真机确认过（或已作废）。 */
+    val pairingVerifiedAt: Long? = null,
 ) {
     override fun toString(): String = "PeerRecord(${authId.take(8)}…, 名称=${name ?: "无"}, 地址=${address ?: "无"}" +
         (if (reconnectPending) ", 待重配" else "") + ")"

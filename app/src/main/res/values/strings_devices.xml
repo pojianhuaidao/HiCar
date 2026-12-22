@@ -1,15 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 设置页第一组：已连接设备（连过一次的手机自动记在这里） -->
-    <string name="settings_devices_title">已连接设备</string>
+    <!-- 设置页第一类：已配对手机（连过一次的手机自动记在这里） -->
+    <string name="settings_devices_title">已配对手机</string>
+    <string name="settings_devices_title_count">已配对手机（%1$d 台）</string>
     <string name="settings_devices_add">新增</string>
     <string name="settings_devices_delete">删除</string>
     <string name="settings_devices_cancel">取消</string>
-    <string name="settings_devices_empty">还没有连过的手机。手机连上车机一次（扫码或插线）就会自动记在这里，下次上车不用再扫码；也可以点右上角「新增」，用首页的二维码和连接码配对。</string>
+    <string name="settings_devices_empty">车机里还没有记住的手机。手机连上车机一次（扫码、输连接码或插线）就会记在这里，下次上车不用再配对；也可以点右上角「新增」，用首页的二维码和连接码配一台。</string>
     <string name="settings_devices_unknown">未命名手机</string>
     <string name="settings_devices_last">最后连接：%1$s</string>
     <string name="settings_devices_last_with_address">%1$s · %2$s</string>
     <string name="settings_devices_never">还没连过</string>
+    <string name="settings_devices_paired_verified">配对于 %1$s · 已通过真机确认</string>
+    <string name="settings_devices_paired_unverified">配对于 %1$s · 还没成功连过画面</string>
     <string name="settings_devices_needs_pairing">需要重新配对：先在手机的 HiCar 里删掉本车机（手机的“已配对车机”列表），再回首页扫二维码、输入连接码。手机那头不删，车机这边怎么等都连不上。</string>
+    <string name="settings_devices_help_title">配对记录说明</string>
+    <string name="settings_devices_help_body">这里记的是和本车机配对过的手机，不是车机系统蓝牙里的「已配对设备」——本应用走 WiFi 直连，不做蓝牙绑定，所以系统蓝牙列表里本来就不会出现手机。删掉一台只清本车机这边的记录和元数据，车机自己的身份和其它手机都不受影响；反过来，手机那头「已配对车机」里的本车机条目要自己在手机上删，不删的话下次回连会被手机以 Peer(17) 拒掉。</string>
     <string name="settings_devices_delete_confirm">删除「%1$s」后，这台手机下次上车要重新扫码配对；车机自己的身份和其它手机都不受影响。确定删除？</string>
 </resources>

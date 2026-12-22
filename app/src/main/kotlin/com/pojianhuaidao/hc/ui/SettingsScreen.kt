@@ -90,7 +90,7 @@ internal fun SettingsScreen(
             ) {
                 SettingsTopBar(onBack, showHint = rail, Modifier.padding(top = if (compact) 10.dp else 18.dp))
                 if (rail) {
-                    var selected by rememberSaveable { mutableStateOf(SettingsCategory.PICTURE) }
+                    var selected by rememberSaveable { mutableStateOf(SettingsCategory.DEVICES) }
                     Row(
                         Modifier
                             .weight(1f)
@@ -148,6 +148,9 @@ internal fun SettingsScreen(
 
 /** 设置的分类：左边目录的一项，对应一个分组。 */
 private enum class SettingsCategory(val label: Int) {
+    // 0.3.59：「已配对手机」独立成一类放在最前。此前它挂在「启动与连接」里，车主翻遍设置也找不到
+    // 车机记住的手机在哪、更不知道能删。
+    DEVICES(R.string.settings_devices_title),
     PICTURE(R.string.settings_group_picture),
     STARTUP(R.string.settings_category_startup),
     AUDIO(R.string.settings_audio),
@@ -157,6 +160,7 @@ private enum class SettingsCategory(val label: Int) {
 }
 
 private fun SettingsCategory.glyph(): ImageVector = when (this) {
+    SettingsCategory.DEVICES -> Glyphs.Phone
     SettingsCategory.PICTURE -> Glyphs.Monitor
     SettingsCategory.STARTUP -> Glyphs.Power
     SettingsCategory.AUDIO -> Glyphs.Speaker
@@ -178,13 +182,16 @@ private fun CategoryContent(
     onForgetDevice: (PeerRecord) -> Unit,
 ) {
     when (category) {
+        SettingsCategory.DEVICES ->
+            ConnectedDevicesSection(
+                devices = devices,
+                onAddDevice = onAddDevice,
+                onForgetDevice = onForgetDevice,
+            )
         SettingsCategory.PICTURE -> PictureSettingsSection(settings, screen)
         SettingsCategory.STARTUP ->
             BootStartSettingsSection(
                 autoConnect = wireless.connectOnBluetooth && !wireless.wiredOnly,
-                devices = devices,
-                onAddDevice = onAddDevice,
-                onForgetDevice = onForgetDevice,
             ) {
                 // 0.3.36：无线方式（车机自带热点 / WiFi 直连组）连同热点名、密码、BSSID、信道一起挂回来。
                 // 上一版只留了「蓝牙连上自动连接」，车主在设置页里根本找不到热点名和密码这两格。

@@ -592,9 +592,12 @@ private fun AppRoot(
         Screen.SETTINGS -> {
             val screenSpec = remember { com.pojianhuaidao.hc.connection.DisplayArea.screenFor(context, settings.fullScreen) }
             val systemBluetooth = remember { DeviceInfo.localBluetoothAddress(context) }
-            // 「已连接设备」：记着的手机台数一变（配对成功多一台、删掉一台）就重读一次，列表跟着刷新。
+            // 「已配对手机」：记着的手机台数一变（配对成功多一台、删掉一台）就重读一次，列表跟着刷新。
+            // 0.3.59：删掉一台「待重配」的手机时台数（trustedPeerCount）不变，光靠台数列表不动，所以再挂一个
+            // 删除成功后自增的修订号，删谁都立刻重读。
+            var deviceRevision by remember { mutableStateOf(0) }
             val deviceCount = wState.rememberedPeers
-            val devices = remember(deviceCount) { wireless.connectedDevices() }
+            val devices = remember(deviceCount, deviceRevision) { wireless.connectedDevices() }
             SettingsScreen(
                 settings = settings,
                 screen = screenSpec,
@@ -605,7 +608,9 @@ private fun AppRoot(
                     wireless.requestManualAdd()
                     closeSettings()
                 },
-                onForgetDevice = { device -> wireless.forgetDevice(device.authId) },
+                onForgetDevice = { device ->
+                    wireless.forgetDevice(device.authId) { removed -> if (removed) deviceRevision++ }
+                },
                 onBack = closeSettings,
             )
         }
