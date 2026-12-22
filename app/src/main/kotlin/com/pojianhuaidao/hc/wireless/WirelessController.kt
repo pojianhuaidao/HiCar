@@ -768,6 +768,10 @@ class WirelessController(
         sleeping = reason
         Log.i(TAG, "车机休眠（$reason）：停止对外广播与连接尝试，不再向手机弹「要连 HiCar」")
         cancelAutoRetry()
+        // 0.3.58：休眠（灭屏或熄火断电）时把 17 之后开的自动补配对入口一起收掉（0x180F 服务 + 带设备名的广播）。
+        // 以前这里只停握手应答、定时重试和系统广播入口，补配对入口要靠 60 秒 hold 或「界面离开前台 60 秒」才关，
+        // 车主熄火锁车后手机侧还能看到这台车机在广播要连 HiCar —— 就是「车都熄火了还在发连接广播」。
+        closeAutoLePairing("车机休眠（$reason）")
         val current = attempt
         if (current != null) {
             apply(WirelessSignal.StopRequested)
@@ -812,9 +816,11 @@ class WirelessController(
         val watch = Runnable {
             idleSleepWatch = null
             post {
-                val current = attempt ?: return@post
-                if (current.phoneSeen) return@post
                 if (sleepState.screenOn) return@post
+                // 0.3.58：空闲等着手机（还没有 attempt）时也照样要停。以前这里 `attempt ?: return`，
+                // 黑屏兜底只在「这一轮正连/连过」时才生效，静悄悄黑屏等手机的车上永远到不了停播那一步。
+                val current = attempt
+                if (current?.phoneSeen == true) return@post
                 enterSleep("黑屏 $minutes 分钟、一直没有手机连上来")
             }
         }

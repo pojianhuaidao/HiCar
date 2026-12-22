@@ -217,16 +217,23 @@ class FileTrustStore private constructor(
         // 0.3.24：写库不算确认。本次写库后 verifiedAt 必须为空，等首帧视频建立才置位；
         // 旧的确认时刻不抹掉，搬到 voidedVerifiedAt 留档（「这台手机曾经确认过」仍可查，但不再生效）。
         val voided = old?.verifiedAt ?: old?.voidedVerifiedAt
-        pairingMeta[hex] = PairingMeta(wallClockMillis, null, voided)
+        // 0.3.58：这里的 new 会把 [PairingMeta.session] 一起抹掉。12-22 日志就是这么丢的——
+        // 12:17:40 固化「PAKE 16B」，12:17:48 首帧写 verifiedAt 时整条重建，材料没了，
+        // 于是第二次连接 17 时只报「上次成功会话：无记录」，没法拿配对时的公钥指纹跟本次对比。
+        // 写库/确认只该动时间戳，材料原样带着走。
+        pairingMeta[hex] = (old ?: PairingMeta(wallClockMillis, null, voided))
+            .copy(writtenAt = wallClockMillis, verifiedAt = null, voidedVerifiedAt = voided)
         persistPairingMeta()
     }
 
     @Synchronized
     override fun markPairingVerified(serviceId: ServiceId, authId: ByteArray, wallClockMillis: Long) {
         val hex = authId.toHex()
-        val written = pairingMeta[hex]?.writtenAt ?: wallClockMillis
-        // 有了新的有效确认，旧的作废记录不再有诊断价值。
-        pairingMeta[hex] = PairingMeta(written, wallClockMillis, null)
+        val old = pairingMeta[hex]
+        val written = old?.writtenAt ?: wallClockMillis
+        // 有了新的有效确认，旧的作废记录不再有诊断价值；会话材料（0.3.43）照旧保留，见上条注释。
+        pairingMeta[hex] = (old ?: PairingMeta(written, wallClockMillis, null))
+            .copy(writtenAt = written, verifiedAt = wallClockMillis, voidedVerifiedAt = null)
         persistPairingMeta()
     }
 

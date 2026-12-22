@@ -25,9 +25,15 @@ class CarHotspotAutoPreferences(context: Context) : PendingJournal {
     }
 }
 
-internal fun createCarHotspotAuto(context: Context): CarHotspotAuto = CarHotspotAuto(
-    runner = LocalAdbRunner(context, HotspotSwitchCommand.helper, "CarHotspotAuto"),
-    journal = CarHotspotAutoPreferences(context),
-    worker = ExecutorWorker("hicar-car-hotspot-auto"),
-    log = { Log.i("CarHotspotAuto", it) },
-)
+internal fun createCarHotspotAuto(context: Context): CarHotspotAuto {
+    // 开关小程序的反射入口在 Android 13 的 unisoc 车机上取不到（12-22 日志回 UNSUPPORTED），
+    // 补开的通道用同一个 shell 身份、按原配置关一次再开一次，懒加载：只在真的需要补开时才连。
+    val rebuild = lazy { ShellSoftApRebuild(context) }
+    return CarHotspotAuto(
+        runner = LocalAdbRunner(context, HotspotSwitchCommand.helper, "CarHotspotAuto"),
+        journal = CarHotspotAutoPreferences(context),
+        worker = ExecutorWorker("hicar-car-hotspot-auto"),
+        log = { Log.i("CarHotspotAuto", it) },
+        softAp = { rebuild.value.rebuild() },
+    )
+}

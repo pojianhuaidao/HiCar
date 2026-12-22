@@ -599,6 +599,15 @@ class KotlinAccessoryAuthenticator(
         // 所以先把配对结果记着，等会话真的进了数据通道再落库（[confirmPairing]，调用点是
         // HiCarAuthSession.onDataChannelEntered）；手机回 AUTH_ACK（0x0012）时也顺手落库。
         pendingPairing = peer
+        // 0.3.58：配对这一刻把「下发给手机的那份身份」记进诊断。
+        // 回连被 17 拒时以前只有「本次用的指纹」，没有「配对时下发的指纹」，两者比不出来，
+        // 只能靠猜是手机侧没存、还是车机换了身份。这一行让下一条日志能直接判死。
+        AuthDiagnostics.emit(
+            "交换应答已下发（手机据此保存本机车机公钥）：本机 authId=${String(identity.authId, Charsets.US_ASCII)} " +
+                "公钥指纹=${LocalAuthId.fingerprint(identity.publicKey)}；" +
+                "手机 authId=${String(result.peerAuthId, Charsets.US_ASCII)} " +
+                "公钥指纹=${LocalAuthId.fingerprint(result.peerPublicKey)}",
+        )
         return result.response
     }
 
