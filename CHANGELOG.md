@@ -1,3 +1,15 @@
+## 0.3.58（热点补开不再被判"不支持"，熄火停播把补配对入口一起收掉）
+
+12-22 真机日志（`hicar-diagnostics-20261222-121833.txt`）三条问题：第 2 次回连被手机以 `0x8080/errorCode=17` 拒；投屏结束时热点报"没能开回来（UNSUPPORTED）"；熄火后仍有一段时间在发连接广播。
+
+- 变更（热点补开）：`CarHotspotAuto` 增加 `softAp` 兜底通道，开关小程序返回 `UNSUPPORTED`/`DENIED` 时改用 `ShellSoftApRebuild` 按原 `SoftApConfiguration` 关一次再开一次（失败退 `cmd wifi start-softap`），SSID/口令不动；兜底成功按 `DONE` 接管 owner，连接结束照旧关掉。
+- 变更（热点状态清理）：`CarHotspotAuto.restore()` 的成功判定改为 `hotspotOpenFailure() == null`，`ALREADY_ON`/`READY` 也清 `owner` 与 `journal.pending`，避免下次 `recover` 把车主的热点关掉。
+- 变更（熄火停播）：`WirelessController.enterSleep()` 显式 `closeAutoLePairing()`，休眠（灭屏/熄火断电）立即收掉 17 之后开的 0x180F 补配对入口，不再靠 60 秒 hold 自然到期。
+- 变更（黑屏兜底）：`scheduleIdleSleepWatch()` 不再因 `attempt == null` 提前返回，空闲等手机时黑屏到点照样停播。
+- 变更（回连诊断）：`FileTrustStore.markPairingWritten/markPairingVerified` 改为在旧条目上 `copy`，不再抹掉 `PairingMeta.session`；`KotlinAccessoryAuthenticator.exchange()` 在交换应答后记录"本机 authId + 公钥指纹 / 手机 authId + 公钥指纹"，供 17 现场比对。
+- 未动：认证协议、身份与公钥策略（本次 `authId` 与公钥指纹口径自查一致）、投屏编码与播放链路、蓝牙协议细节、热点名称口令频段。
+- 日志：`车机热点没能开回来`、`改用系统自带的热点命令按原配置开回来了`、`车机休眠（…）` 后跟 `补配对入口已关闭`、`交换应答已下发（手机据此保存本机车机公钥）`。
+
 ## 0.3.57（无线方式写死 WiFi 直连组 + 连接自动开 WiFi、结束自动开热点）
 
 0.3.56 之前一直在「车机热点优先复用、不通才切直连一次」上打补丁，车主仍要理解两条路的区别。
