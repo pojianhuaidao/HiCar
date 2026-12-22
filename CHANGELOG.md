@@ -1,3 +1,17 @@
+## 0.3.61（STS 证明签名口径做成 8 套变体穷举：被 17 拒一次换一格）
+
+0.3.60 上车实测把范围收窄到底：PIN 配对成功、投屏正常；拆链后手机按旧记录免码回连，本机 STS-START 应答正常下发，手机立刻回 `0x8080/errorCode=17`（`VERIFY_PROOF_FAILED`）。车机日志同时证明本机 authId 与公钥、手机 authId 与上次成功会话完全一致——身份没漂。再看手机侧：删记录重配多次仍 17，而同一台手机能免码回连车上的原版 HiCar。于是问题只剩一个落点：**手机验本机 STS 证明时，签名原文的拼法不一致**。
+
+抓 OpenHarmony `security_device_auth` 的 `frameworks/deviceauth_lite/source/key_agreement/sts_client.c`，客户端 `generate_sign_message` 是 `peer_pk || peer_id || self_pk || self_id`，各字段按实际 `length` 拼接、authId 拼**原始字节**、公钥 32B 二进制。而 0.3.60 现场用的是 `selfEpk + selfId(64B ASCII hex) + peerEpk + peerId(64B ASCII hex) = 192B`：顺序相反，id 还用 ASCII。lite 版源码不能百分百代表手机侧完整 hichain 实现，所以这一版不再赌单点改法。
+
+- 变更（变体编码）：`StsProofVariants` 重写为三位比特编码，`COUNT = 8`——id 编码（ASCII64 / raw32）× 拼接顺序（self-first / 公钥成对）× 是否预哈希（原文 / SHA-256）。变体 0 就是 0.3.60 的现场口径（不推进时行为完全一致，不退化），`HISTORY = 4` 对应 0.3.30 及以前的 SHA-256 历史口径，只用于 `rawProof = false` 的测试向量与离线复算。
+- 变更（接入签名）：`KeyAgreement.StsServer.startResponse` 改为按变体拼证明，`STS-START` 诊断行带变体描述（如 `#3(raw,id=bin,self-epk-pair)`），日志里能直接看出本次用的哪一套。
+- 变更（17 自动换口径）：新增 `StsVariantStore`（SharedPreferences `hc_sts_variant`）。手机以 `Peer(17)` 拒掉证明时推进到下一变体并落盘，`WirelessController` 构造时读回——重开车机、重开应用后接着用同一口径，不会每次都从变体 0 重来；8 套走完一轮回到 0，轮次可从变体号与连拒次数看出。
+- 变更（验证路径）：每次被 17 拒后手动点一次「开始连接」会清冷却并立刻重拨手机，一轮十几秒，8 套几分钟能走完，不必等 10 分钟冷却。
+- 判定口径：某一档之后不再出现 `0x8080/errorCode=17`、收到 STS-END 进投屏 → 该口径就是手机认的，复盘后把 `StsVariantStore` 初始值改成该号固定下来；8 套全被拒 → 17 与签名原文拼法无关，下一层转 `key_alias`（service_id + peer_id 生成规则）、`peerUserType`、`service_id` 常量，以及手机侧 hilog（重点 `hichain/deviceauth/verify`）。
+- 未动：PAKE、STS-END 验对端口径、`peerUserType = 0`、本机身份与公钥、签名配置、投屏编码与播放链路、无线方式（仍写死 WiFi 直连组）、热点参数。
+- 已知边界：本机"离线自签自验 5/5 通过"只能证明签名实现自洽，不能证明手机按同一拼法验签——这是 0.3.60 之前最大的误判来源，本版就是为了把它用实测钉死。
+
 ## 0.3.60（17 之后不再只挂着等：冷却分级、补配对入口整期重播、到期主动收口）
 
 12-22 两份真机日志（`hicar-diagnostics-20261222-121833.txt`、`hicar-diagnostics-20261222-181815.txt`）都复现同一件事：PIN 配对成功后，下一次免码回连被手机以 `0x8080/errorCode=17` 拒掉；此后车机只做两件事——把旧记录作废、开一个 0x180F 补配对入口，然后 10 分钟内什么都不做。车主当场删记录重配，还得等那 10 分钟走完才会有人再拨。
