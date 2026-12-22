@@ -12,6 +12,13 @@ interface RfcommEvents {
     /** 监听没开成，或等连接时出错（不是本机关的）。 */
     fun onListenFailed(message: String)
 
+    /**
+     * 等连接的时候监听被打断了（系统把服务端 socket 关掉：蓝牙被关、蓝牙服务重启、对端异常断开），
+     * 这时候一条连接都还没接受过。绝不能当成「对端关闭了连接」上报 [onClosed]。
+     * 平台层会等蓝牙回来后自己重开监听，重开成功再报一次 [onListening]（通道号可能变）。
+     */
+    fun onListenInterrupted(message: String) {}
+
     /** 接受了一条连接；[remoteAddress] 是对端的蓝牙地址（读不到为空串）。 */
     fun onAccepted(remoteAddress: String)
 

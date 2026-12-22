@@ -85,42 +85,77 @@ class RfcommServer(
     // 权限由调用方在开始前确认；没有时系统抛 SecurityException，下面按开监听失败上报。
     @SuppressLint("MissingPermission")
     private fun run() {
+        var restarts = 0
+        while (true) {
+            // null：这条监听已经结束（接完读完 / 本机已关 / 开不起来）。否则是等连接时被打断的原因。
+            val interrupted = serveOnce() ?: return
+            if (isListenerClosed()) return
+            if (restarts >= MAX_LISTEN_RESTARTS) {
+                failListen("监听反复被打断（$interrupted），不再重开")
+                return
+            }
+            restarts++
+            // 一条连接都还没接受过，只能报“监听被打断”，绝不能报 onClosed（那会被上层当成手机关闭了连接）。
+            events.onListenInterrupted(interrupted)
+            // 蓝牙关着时开不了监听：等它回来再重开。只在重开前等，首次监听不等。
+            if (!awaitBluetoothBack()) {
+                failListen("蓝牙关了太久没回来，不再等连接")
+                return
+            }
+        }
+    }
+
+    /**
+     * 开一次监听并等一条连接。返回 null 表示这条监听已经结束；返回原因字符串表示等连接时系统把监听
+     * 打断了（蓝牙被关、蓝牙服务重启、对端异常断开），由 [run] 等蓝牙回来后重开。
+     */
+    private fun serveOnce(): String? {
         val opened = try {
             adapter.listenUsingInsecureRfcommWithServiceRecord(serviceName, uuid)
         } catch (e: IOException) {
-            return failListen("开监听失败：${describe(e)}")
+            failListen("开监听失败：${describe(e)}")
+            return null
         } catch (e: SecurityException) {
-            return failListen("没有蓝牙权限（安卓 12 起要「附近的设备」权限）：${describe(e)}")
+            failListen("没有蓝牙权限（安卓 12 起要「附近的设备」权限）：${describe(e)}")
+            return null
         } catch (e: RuntimeException) {
-            return failListen("开监听失败：${describe(e)}")
+            failListen("开监听失败：${describe(e)}")
+            return null
         }
         val keep = synchronized(lock) {
             if (!listenerClosed) server = opened
             !listenerClosed
         }
-        if (!keep) return closeQuietly(opened)
+        if (!keep) {
+            closeQuietly(opened)
+            return null
+        }
         val channel = RfcommChannel.read(opened)
         if (!isListenerClosed()) events.onListening(channel)
 
         val client = try {
             opened.accept()
         } catch (e: IOException) {
-            if (!isListenerClosed()) {
-                // 车机一关蓝牙（日志里的 onBluetoothServiceDown），卡在 accept 的线程会立刻抛。
-                // 0.3.50 前这里一律报「等连接时出错」，上层就显示成「蓝牙控制通道失败」——是误报。
-                when {
-                    isBluetoothOff() -> events.onListenFailed("蓝牙已关闭，不再等连接")
-                    isPeerClosedError(e.message) -> events.onClosed()
-                    else -> events.onListenFailed("等连接时出错：${describe(e)}")
-                }
-            }
-            return
+            forgotServer(opened)
+            if (isListenerClosed()) return null
+            return "等连接时被系统打断：${describe(e)}"
+        } catch (e: SecurityException) {
+            forgotServer(opened)
+            if (isListenerClosed()) return null
+            return "等连接时被系统打断：${describe(e)}"
+        } catch (e: RuntimeException) {
+            forgotServer(opened)
+            if (isListenerClosed()) return null
+            return "等连接时被系统打断：${describe(e)}"
         }
         val accepted = synchronized(lock) {
             if (!connectionClosed) socket = client
             !connectionClosed
         }
-        if (!accepted) return closeQuietly(client)
+        if (!accepted) {
+            closeQuietly(client)
+            return null
+        }
         val address = try {
             client.remoteDevice?.address
         } catch (e: RuntimeException) {
@@ -129,10 +164,32 @@ class RfcommServer(
         daemon("$threadName-write") { writeLoop(client) }
         if (!isConnectionClosed()) events.onAccepted(address)
         readLoop(client)
+        return null
     }
 
-    /** 蓝牙是不是被关了（适配器没开、或系统把蓝牙服务停了）。读不到状态时按没关处理。 */
+    /** accept 抛异常后把那个服务端 socket 收掉，免得 [closeListener] 关到已经没用的旧对象。 */
+    private fun forgotServer(opened: BluetoothServerSocket) {
+        synchronized(lock) {
+            if (server === opened) server = null
+        }
+        closeQuietly(opened)
+    }
+
+    /**
+     * 蓝牙关着就等着它回来（最多 [WAIT_BLUETOOTH_MS]）。回来了返回 true；
+     * 本机中途关了监听、或等太久没回来返回 false。
+     */
     @SuppressLint("MissingPermission")
+    private fun awaitBluetoothBack(): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + WAIT_BLUETOOTH_MS
+        while (isBluetoothOff()) {
+            if (isListenerClosed()) return false
+            if (SystemClock.elapsedRealtime() >= deadline) return false
+            sleepQuietly(POLL_BLUETOOTH_MS)
+        }
+        return !isListenerClosed()
+    }
+
     private fun isBluetoothOff(): Boolean = try {
         adapter.state != BluetoothAdapter.STATE_ON
     } catch (e: RuntimeException) {
@@ -206,6 +263,15 @@ class RfcommServer(
 
         /** 刚写完就关时多等这么久。 */
         const val LINGER_MS = 200L
+
+        /** 等连接时监听被打断后最多重开几次。 */
+        const val MAX_LISTEN_RESTARTS = 3
+
+        /** 重开监听前等蓝牙回来最多等多久。 */
+        const val WAIT_BLUETOOTH_MS = 20_000L
+
+        /** 等蓝牙回来时的轮询间隔。 */
+        const val POLL_BLUETOOTH_MS = 300L
 
         /** RFCOMM 一帧通常不到 1 KB，读缓冲给足。 */
         const val READ_BUFFER_BYTES = 4096

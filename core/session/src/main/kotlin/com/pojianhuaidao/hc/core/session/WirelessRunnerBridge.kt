@@ -56,6 +56,9 @@ class WirelessRunnerBridge(
 
     override fun onListening(id: Int, port: Int, nowMillis: Long) = route(session.onListening(id, port, nowMillis))
 
+    override fun onListenInterrupted(id: Int, message: String, nowMillis: Long) =
+        route(session.onListenInterrupted(id, message, nowMillis))
+
     override fun onAccepted(id: Int, remoteHost: String, nowMillis: Long) =
         route(session.onAccepted(id, remoteHost, nowMillis))
 

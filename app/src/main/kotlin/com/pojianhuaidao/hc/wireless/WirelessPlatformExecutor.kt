@@ -32,6 +32,9 @@ internal interface WirelessResults {
     fun onData(id: Int, data: ByteArray)
     fun onClosed(id: Int)
     fun onIoError(id: Int, message: String)
+
+    /** 监听还没接受连接就被打断了（蓝牙关、蓝牙服务重启）：平台层自己重开监听，不是对端关闭，会话继续等。 */
+    fun onListenInterrupted(id: Int, message: String) = Unit
     fun onWifiNetworkReady(id: Int, network: WifiNetwork)
 }
 
@@ -51,6 +54,9 @@ internal class RunnerResults : WirelessResults {
     override fun onClosed(id: Int) = runner.submit { now -> bridge.onClosed(id, now) }
 
     override fun onIoError(id: Int, message: String) = runner.submit { now -> bridge.onIoError(id, message, now) }
+
+    override fun onListenInterrupted(id: Int, message: String) =
+        runner.submit { now -> bridge.onListenInterrupted(id, message, now) }
 
     override fun onWifiNetworkReady(id: Int, network: WifiNetwork) =
         runner.submit { now -> bridge.onWifiNetworkReady(id, network, now) }
@@ -182,6 +188,7 @@ internal class WirelessPlatformExecutor(
 
     private fun listen(action: WirelessAction.ListenRfcomm) {
         val label = action.channel.label
+        lateinit var endpoint: RfcommEndpoint
         val events = object : RfcommEvents {
             override fun onListening(channel: Int) = ifListening(action.id) {
                 val port = if (channel in RFCOMM_CHANNELS) channel else 0
@@ -195,7 +202,24 @@ internal class WirelessPlatformExecutor(
                 results.onIoError(action.id, message)
             }
 
-            override fun onAccepted(remoteAddress: String) = ifConnected(action.acceptId) {
+            override fun onListenInterrupted(message: String) = ifListening(action.id) {
+                // 一条连接都还没接受过：这不是手机关了连接，平台层会重开监听，会话继续等。
+                log("$label：$message")
+                results.onListenInterrupted(action.id, message)
+            }
+
+            override fun onAccepted(remoteAddress: String) {
+                // 接过来了才登记这条连接：在那之前一律算「监听还没接到连接」，
+                // 免得 accept 前的打断被当成「手机关闭了连接」。
+                val mine = synchronized(lock) {
+                    if (closed || !listeners.containsKey(action.id)) {
+                        false
+                    } else {
+                        connections[action.acceptId] = endpoint
+                        true
+                    }
+                }
+                if (!mine) return
                 log("$label：手机连上了（${MacText.mask(remoteAddress)}）")
                 results.onAccepted(action.acceptId, remoteAddress)
             }
@@ -213,12 +237,9 @@ internal class WirelessPlatformExecutor(
             }
         }
         val name = if (action.channel == WirelessChannel.BLUETOOTH_CONTROL) CONTROL_SERVICE_NAME else AUTH_SERVICE_NAME
-        val endpoint = openRfcomm(name, action.uuid, events)
+        endpoint = openRfcomm(name, action.uuid, events)
         synchronized(lock) {
-            if (!closed) {
-                listeners[action.id] = endpoint
-                connections[action.acceptId] = endpoint
-            }
+            if (!closed) listeners[action.id] = endpoint
         }
         if (isClosed()) {
             endpoint.closeListener()

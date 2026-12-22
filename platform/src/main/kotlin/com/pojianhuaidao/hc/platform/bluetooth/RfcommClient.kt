@@ -120,7 +120,7 @@ class RfcommClient(
             // 安卓 12 起停扫描要扫描权限；没有就不停，只是连得慢些。
         }
         val client = try {
-            openByChannel(device) ?: device.createInsecureRfcommSocketToServiceRecord(uuid)
+            openSocket(device)
         } catch (e: IOException) {
             return failConnect("建 socket 失败：${describe(e)}")
         } catch (e: SecurityException) {
@@ -150,6 +150,36 @@ class RfcommClient(
         daemon("$threadName-write") { writeLoop(client) }
         if (!isClosed()) events.onConnected()
         readLoop(client)
+    }
+
+    /**
+     * 建拨号用的 socket：给了通道号（认证子通道）先按通道号直连，否则按 SDP 查 [uuid] 的服务记录。
+     *
+     * 按 SDP 拨最多试 [SDP_ATTEMPTS] 次：手机刚开蓝牙、或刚把控制服务注册进 SDP 时，车机这边的
+     * SDP 缓存里还查不到，createInsecureRfcommSocketToServiceRecord 会抛「Service discovery failed」。
+     * 第一次失败就先 fetchUuidsWithSdp() 催系统重查一次，隔一会儿再建。
+     */
+    @SuppressLint("MissingPermission")
+    private fun openSocket(device: BluetoothDevice): BluetoothSocket {
+        openByChannel(device)?.let { return it }
+        var last: IOException? = null
+        for (attempt in 1..SDP_ATTEMPTS) {
+            try {
+                return device.createInsecureRfcommSocketToServiceRecord(uuid)
+            } catch (e: IOException) {
+                last = e
+                if (attempt < SDP_ATTEMPTS) {
+                    note("按 SDP 查 $uuid 没查到服务记录（${describe(e)}），催系统重查后再试")
+                    try {
+                        device.fetchUuidsWithSdp()
+                    } catch (e2: SecurityException) {
+                        // 没有权限就只是催不了，按间隔直接重试。
+                    }
+                    sleepQuietly(SDP_RETRY_MS)
+                }
+            }
+        }
+        throw last ?: IOException("按 SDP 查 $uuid 建不了 socket")
     }
 
     /** 按 [channel] 直连用的 socket；没给通道号或拿不到系统接口时返回 null（改按 SDP）。 */
@@ -225,6 +255,12 @@ class RfcommClient(
         val CLOSE = Any()
         const val FLUSH_LIMIT_MS = 1_500L
         const val LINGER_MS = 200L
+        /** 按 SDP 拨号最多试几次（含第一次）。 */
+        const val SDP_ATTEMPTS = 2
+
+        /** 第一次按 SDP 没查到服务记录时，等多久再试。 */
+        const val SDP_RETRY_MS = 800L
+
         const val READ_BUFFER_BYTES = 4096
         const val PEER_CLOSED_TEXT = "read return: -1"
 

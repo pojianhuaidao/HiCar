@@ -245,13 +245,36 @@ class WirelessReceiverSession internal constructor(
             routeWired(nowMillis, out) { it.onListening(id, port, nowMillis) }
             return@session
         }
-        if (!ep.listener || ep.state != State.OPENING) return@session
+        if (!ep.listener || ep.state == State.CLOSED) return@session
+        if (ep.state == State.OPEN) {
+            // 监听被打断后平台重开的：通道号可能变了（蓝牙关了再开，系统会重新分配）。
+            // 这里只把新通道号记下来，不重复发二维码、也不重复答复子通道请求。
+            if (ep.port != port) diag(SessionLayer.SESSION, "${ep.channel.label}重开监听，通道号 ${ep.port} → $port", out)
+            ep.port = port
+            return@session
+        }
         ep.state = State.OPEN
         ep.port = port
         when (ep) {
             controlListener -> out.add(WirelessEvent.PairingReady(config.qrCode(pinCode), pinCode))
             authListener -> onAuthListening(port, nowMillis, out)
         }
+    }
+
+    /**
+     * 监听还没接到连接就被打断了（蓝牙被关、蓝牙服务重启、对端异常断开）：平台层会等蓝牙回来自己重开监听，
+     * 重开成功再报一次 [onListening]（通道号可能变）。所以这里只把监听放回「等通道号」，绝不当成手机关了连接。
+     */
+    fun onListenInterrupted(id: Int, message: String, nowMillis: Long): List<WirelessOutput> = session(nowMillis) { out ->
+        val ep = endpoints[id]
+        if (ep == null) {
+            routeWired(nowMillis, out) { it.onListenInterrupted(id, message, nowMillis) }
+            return@session
+        }
+        if (!ep.listener || ep.state != State.OPEN) return@session
+        // 状态仍留在 OPEN：平台重开监听后报的新通道号只更新 port，不会再走「监听刚开好」那套（不重发二维码）。
+        ep.port = 0
+        diag(SessionLayer.SESSION, "${ep.channel.label}${message}，等平台重开监听", out)
     }
 
     /** 监听接受了一条连接：TCP 交对端 IPv4，RFCOMM 交对端蓝牙地址。 */

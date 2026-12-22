@@ -20,6 +20,13 @@ interface SessionLogic {
     /** [SessionAction.Listen] 已开好，[port] 是实际端口。 */
     fun onListening(id: Int, port: Int, nowMillis: Long): List<SessionOutput>
 
+    /**
+     * [id] 的监听还没接受任何连接就被打断了（蓝牙被关、蓝牙服务重启、对端异常断开）。
+     * 平台层会等蓝牙回来后自己重开监听，重开成功再报一次 [onListening]（通道号可能变）；
+     * 所以这里既不是「对端关闭」，也不该按出错结束会话。默认什么也不做。
+     */
+    fun onListenInterrupted(id: Int, message: String, nowMillis: Long): List<SessionOutput> = emptyList()
+
     /** 监听接受了一条连接，连接 id 是 [SessionAction.Listen.acceptId]；[remoteHost] 是对端 IPv4 文本。 */
     fun onAccepted(id: Int, remoteHost: String, nowMillis: Long): List<SessionOutput>
 

@@ -108,6 +108,10 @@ class WirelessPlatformExecutorTest {
             lines += "error $id"
         }
 
+        override fun onListenInterrupted(id: Int, message: String) {
+            lines += "interrupted $id"
+        }
+
         override fun onWifiNetworkReady(id: Int, network: WifiNetwork) {
             lines += "ready $id"
             this.network = network
@@ -191,6 +195,28 @@ class WirelessPlatformExecutorTest {
     }
 
     @Test
+    fun listenInterruptionBeforeAnyAcceptIsNotReportedAsPhoneClosing() {
+        val h = Harness()
+        h.executor.execute(listen(1, 2, WirelessChannel.BLUETOOTH_CONTROL, controlUuid, needChannel = false))
+        val ep = h.endpoints.single()
+        ep.events.onListening(8)
+        // accept 前的异常：只报「监听被打断」，绝不能报成「手机关闭了连接」。
+        ep.events.onListenInterrupted("等连接时被系统打断")
+        ep.events.onClosed()
+        assertEquals(listOf("listening 1 8", "interrupted 1"), h.results.lines)
+        assertTrue(h.logs.any { "等连接时被系统打断" in it })
+
+        // 重开监听后再接到连接：照样按连接 id 上报。
+        ep.events.onListening(9)
+        ep.events.onAccepted("02:66:77:88:99:AA")
+        ep.events.onClosed()
+        assertEquals(
+            listOf("listening 1 8", "interrupted 1", "listening 1 9", "accepted 2 02:66:77:88:99:AA", "closed 2"),
+            h.results.lines,
+        )
+    }
+
+    @Test
     fun anUnusableChannelNumberIsReportedAsZero() {
         val h = Harness()
         h.executor.execute(listen(5, 6, WirelessChannel.BLUETOOTH_AUTH, authUuid, needChannel = true))
@@ -216,7 +242,13 @@ class WirelessPlatformExecutorTest {
     fun writesAreCopiedAndRoutedByConnectionId() {
         val h = Harness()
         h.executor.execute(listen(1, 2, WirelessChannel.BLUETOOTH_CONTROL, controlUuid, needChannel = false))
+        val ep = h.endpoints.single()
+        ep.events.onListening(8)
+        // 连接要先被接受才登记；没接受前写这个 id 会被丢掉。
         val frame = byteArrayOf(0x7F, 1, 2, 3)
+        h.executor.execute(WirelessAction.RfcommWrite(2, frame))
+        assertTrue(ep.writes.isEmpty(), "还没接受连接，写要丢掉")
+        ep.events.onAccepted("02:66:77:88:99:AA")
         h.executor.execute(WirelessAction.RfcommWrite(2, frame))
         val written = h.endpoints.single().writes.single()
         assertContentEquals(frame, written)
