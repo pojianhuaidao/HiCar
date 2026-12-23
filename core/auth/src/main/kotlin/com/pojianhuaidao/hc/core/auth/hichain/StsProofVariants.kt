@@ -24,14 +24,37 @@
  * | 6    | ASCII64 | 公钥成对 | SHA-256         |
  * | 7    | raw32   | 公钥成对 | SHA-256         |
  *
+ * 0.3.67 补一族：上面 8 套的拼接形态全按「本机（车机）在前」，而官方实现是两端共用一个拼装
+ * 函数（peer 在前、self 在后）。本机做服务端时 peer 是手机，于是真正的原文应是
+ * `epk_phone + id_phone + epk_car + id_car`——原 8 套一套都没覆盖到。新增变体：
+ *
+ * | 变体 | id 编码 | 拼接顺序 | 签名对象 |
+ * |------|---------|----------|----------|
+ * | 8    | ASCII64 | peer-first | 原文   |
+ * | 9    | raw32   | peer-first | 原文   |
+ * | 12   | ASCII64 | peer-first | SHA-256 |
+ * | 13   | raw32   | peer-first | SHA-256 |
+ *
+ * （编号 8 起多占一位 [FLAG_PEER_FIRST]，所以 peer-first 的 SHA-256 两套落在 12/13；10/11 含
+ * 「公钥成对」位但被 peer-first 覆盖，是空号，不进穷举表。）
+ *
+ * 推进顺序见 [ORDER]：0,1,2,3,8,9,4,5,6,7,12,13。
+ *
  * 诊断里会写明本次用的是第几号变体（见 STS-START 日志行），拿到日志即可复盘。
  */
 package com.pojianhuaidao.hc.core.auth.hichain
 
 object StsProofVariants {
 
-    /** 变体总数，[current] 按此取模轮换。 */
-    const val COUNT = 8
+    /**
+     * 变体**编号上界**（不是穷举套数，穷举套数看 [SWEEP]）。
+     *
+     * 0.3.61 的 8 套只覆盖「本机在前」的两种拼接；0.3.66 现场日志证明 #0/#1/#2 都被 17 拒，
+     * 而 #3 之后的套数因为「拨号前读不到手机蓝牙名」被就地放弃，从没跑过。0.3.67 补上
+     * **对端在前**这一族（见 [FLAG_PEER_FIRST]，编号 8/9/12/13），并把最可能的套数排到穷举最前面。
+     * 读盘校验用 [isKnown]，别再拿本值当循环上界。
+     */
+    const val COUNT = 14
 
     /** 本机 / 对端 authId 的 ASCII 十六进制长度（32 字节原始 id 的十六进制写法）。 */
     private const val ASCII_ID_LENGTH = 64
@@ -46,11 +69,33 @@ object StsProofVariants {
     private const val FLAG_SHA256 = 4
 
     /**
+     * 0.3.67 变体位：1 = 对端在前（`epk_peer + id_peer + epk_self + id_self`）。
+     *
+     * 为什么补这一族：官方 hichain 两端的证明原文是同一个函数拼的——`generate_sts_response_sign`
+     * 里固定「peer 在前、self 在后」。本机做服务端时 peer 就是手机，所以按官方实现，服务端应答
+     * 应当拼成 `epk_phone + id_phone + epk_car + id_car`；而 0.3.61 的 8 套全是「本机（车机）在前」，
+     * 恰好把官方这一族漏掉了。置此位时 [FLAG_PAIR_ORDER] 不再生效。
+     */
+    private const val FLAG_PEER_FIRST = 8
+
+    /**
      * 历史口径（0.3.30 及以前）：SHA-256 + ASCII id + 官方顺序，等同变体 #4。
      *
      * 只在 `rawProof = false` 时使用——测试向量和离线复算走这条，生产一律走 [current]。
      */
     const val HISTORY = FLAG_SHA256
+
+    /**
+     * 0.3.67：穷举推进顺序。
+     *
+     * 前四格是 0.3.61 的已验证套数（#0 是 0.3.60 现场口径，绝不退化），接着立刻插进对端在前那两套
+     * （#8/#9，最可能被手机接受的口径），再回填剩下的「公钥成对」与 SHA-256 组合。
+     * 现场从已存值继续推进：存量 #3 的下一格就是 #8，被拒一次即可试到 peer-first。
+     */
+    private val ORDER = intArrayOf(0, 1, 2, 3, 8, 9, 4, 5, 6, 7, 12, 13)
+
+    /** 一轮穷举总共要试几套（= [ORDER] 长度，0.3.67 起 12）。 */
+    val SWEEP: Int = ORDER.size
 
     /**
      * 当前使用的变体序号。由 app 层在读配置时写入、在手机拒绝后推进。
@@ -77,8 +122,14 @@ object StsProofVariants {
     /** 证明里 id 字段是否解码成二进制再拼（false = 保留 64 字节 ASCII 十六进制）。 */
     fun isBinaryId(variant: Int): Boolean = (variant and FLAG_BINARY_ID) != 0
 
-    /** 证明里的拼接形态：true = `epk_self + id_self + epk_peer + id_peer`（官方口径），false = 公钥成对在前 `epk_self + epk_peer + id_self + id_peer`。 */
+    /** 证明里的拼接形态：true = `epk_self + id_self + epk_peer + id_peer`，false = 公钥成对在前 `epk_self + epk_peer + id_self + id_peer`。置了 [FLAG_PEER_FIRST] 时本函数无意义。 */
     fun isSelfFirst(variant: Int): Boolean = (variant and FLAG_PAIR_ORDER) == 0
+
+    /** 0.3.67：证明里是否对端在前（`epk_peer + id_peer + epk_self + id_self`）。 */
+    fun isPeerFirst(variant: Int): Boolean = (variant and FLAG_PEER_FIRST) != 0
+
+    /** 这个编号是不是穷举表里真会用到的组合（读盘校验用，别用 `0 until COUNT`，10/11 是没用上的空号）。 */
+    fun isKnown(variant: Int): Boolean = ORDER.contains(variant)
 
     /**
      * 按变体决定 id 字段的字节表示。
@@ -103,10 +154,10 @@ object StsProofVariants {
     ): ByteArray {
         val self = encodeId(selfId, variant)
         val peer = encodeId(peerId, variant)
-        return if (selfFirst) {
-            selfEphemeralPublic + self + peerEphemeralPublic + peer
-        } else {
-            selfEphemeralPublic + peerEphemeralPublic + self + peer
+        return when {
+            isPeerFirst(variant) -> peerEphemeralPublic + peer + selfEphemeralPublic + self
+            selfFirst -> selfEphemeralPublic + self + peerEphemeralPublic + peer
+            else -> selfEphemeralPublic + peerEphemeralPublic + self + peer
         }
     }
 
@@ -115,8 +166,23 @@ object StsProofVariants {
         "#$variant(" +
             (if (isRaw(variant)) "raw" else "sha256") + "," +
             (if (isBinaryId(variant)) "id=bin" else "id=ascii") + "," +
-            (if (isSelfFirst(variant)) "self-first" else "self-epk-pair") + ")"
+            orderName(variant) + ")"
 
-    /** 下一个变体序号（轮换用）。 */
-    fun next(variant: Int): Int = (variant + 1) % COUNT
+    /** 拼接形态的诊断名。 */
+    private fun orderName(variant: Int): String = when {
+        isPeerFirst(variant) -> "peer-first"
+        isSelfFirst(variant) -> "self-first"
+        else -> "self-epk-pair"
+    }
+
+    /**
+     * 下一个变体序号（按 [ORDER] 推进；[variant] 不在表内就回到第一格）。
+     *
+     * 不能用 `(variant + 1) % COUNT`：0.3.67 起序号不再连续（peer-first 占 8..11），
+     * 直接取模会跳到没定义的组合。
+     */
+    fun next(variant: Int): Int {
+        val at = ORDER.indexOf(variant)
+        return if (at < 0 || at == ORDER.size - 1) ORDER[0] else ORDER[at + 1]
+    }
 }

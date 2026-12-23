@@ -1263,6 +1263,7 @@ class WirelessController(
         preemptWired: Boolean,
         resumeWiredAfter: Boolean = false,
         byUser: Boolean = false,
+        requirePhoneName: Boolean = true,
     ) {
         fun giveUp() {
             if (resumeWiredAfter) {
@@ -1304,13 +1305,22 @@ class WirelessController(
             return giveUp()
         }
         val adapter = BluetoothStatus.adapter(app)
-        val name = adapter?.let { phoneName(it, address) }
-        if (name == null) {
+        val fresh = adapter?.let { phoneName(it, address) }
+        if (fresh != null) wirelessPrefs.rememberPhoneName(address, fresh)
+        // 0.3.67：读不到名字不再一律放弃。名字只是请手机开认证子通道时带的业务标签（拨号只用地址），
+        // 而 17 拒绝后紧接着自动重拨那一下，系统蓝牙往往还没把名字缓存回来——12-23 17:47 现场就是这样
+        // 把 STS 口径穷举按死在第 1/8 套。这里改用上次记下的名字接着拨；[requirePhoneName] = false 的
+        // 自动重拨即使连缓存都没有，也用地址顶替，先把口径跑完。
+        val name = fresh ?: wirelessPrefs.phoneNameOf(address)
+        if (name == null && requirePhoneName) {
             Log.i(TAG, "${if (adapter == null) "车机没有蓝牙" else "读不到这台手机的蓝牙名"}，不拨（$why）")
             return giveUp()
         }
+        val label = name ?: MacText.mask(address)
+        if (name == null) Log.i(TAG, "读不到这台手机的蓝牙名，先用地址顶替当业务标签接着拨（$why）")
+        else if (fresh == null) Log.i(TAG, "读不到这台手机的蓝牙名，用上次记下的「$name」接着拨（$why）")
         cancelAutoRetry()
-        val target = ReconnectTarget(address, name)
+        val target = ReconnectTarget(address, label)
         if (!surfaceUi(why)) {
             Log.i(TAG, "车机主动拨手机（${MacText.mask(address)}）：$why")
             begin(Kind.RECONNECT, reconnect = target, resumeWiredAfter = resumeWiredAfter)
@@ -2205,7 +2215,7 @@ class WirelessController(
             current.stopReason == null && !wirelessPrefs.wiredOnly && !wiredActive()
         ) {
             Log.i(TAG, "手机按旧记录免码回连被拒（${reason.failure}）：这台手机已标成待重配，改为等扫码/输码，不再自动免密重试")
-            // 0.3.65：手机以 17 拒掉本机证明时，先看这一轮 8 套口径试完没有。没试完就继续自动试下去：
+            // 0.3.65：手机以 17 拒掉本机证明时，先看这一轮口径（0.3.67 起 12 套）试完没有。没试完就继续自动试下去：
             // 保留本机配对记录、不进冷却、不开补配对入口，隔 [STS_SWEEP_GAP_MS] 自动换下一套重拨。
             // 12-23 07:32 现场日志证明原来的「17 就作废记录 + 等车主手点开始连接」走不通：
             // 记录作废成 0 台后，下一趟手机还按旧记录免码回连、本机却判 NotTrusted 直接收尾，
@@ -2213,12 +2223,12 @@ class WirelessController(
             if (reason.failure.isPeerProofRejected) {
                 val swept = StsVariantStore.noteSweepReject(app)
                 val nextVariant = StsVariantStore.advance(app)
-                if (swept < StsProofVariants.COUNT) {
+                if (swept < StsProofVariants.SWEEP) {
                     pairingRejectedAt = 0L
                     pairingRejectStreak = 0
                     Log.i(
                         TAG,
-                        "第 $swept/${StsProofVariants.COUNT} 套口径被手机拒（17）：本机配对记录保留、不作风废，" +
+                        "第 $swept/${StsProofVariants.SWEEP} 套口径被手机拒（17）：本机配对记录保留、不作风废，" +
                             "${STS_SWEEP_GAP_MS} 毫秒后自动按 ${StsProofVariants.describe(nextVariant)} 重拨",
                     )
                     scheduleStsSweepReconnect(reason.failure.toString())
@@ -2228,7 +2238,7 @@ class WirelessController(
                 StsVariantStore.finishSweep(app)
                 Log.i(
                     TAG,
-                    "${StsProofVariants.COUNT} 套 STS 证明签名口径全部被手机拒（17）：17 不在签名口径上——" +
+                    "${StsProofVariants.SWEEP} 套 STS 证明签名口径全部被手机拒（17）：17 不在签名口径上——" +
                         "下一层转 key_alias / peerUserType / 手机侧 hilog；本机恢复「17 后作废配对记录」并进冷却",
                 )
             }
@@ -2435,7 +2445,15 @@ class WirelessController(
                 closeAutoLePairing("口径穷举重拨")
                 cancelManualReopen()
                 Log.i(TAG, "口径穷举：自动重拨手机（$why）")
-                beginReconnect(address, "STS 口径穷举重拨", preemptWired = true, byUser = true)
+                // 0.3.67：requirePhoneName = false —— 名字读不到也要拨。刚被 17 拒掉时系统蓝牙常
+                // 把名字丢掉，这一句以前让穷举每轮都停在第 1/套，8 套口径一次也没走完。
+                beginReconnect(
+                    address,
+                    "STS 口径穷举重拨",
+                    preemptWired = true,
+                    byUser = true,
+                    requirePhoneName = false,
+                )
             }
         }
         stsSweepTask = task

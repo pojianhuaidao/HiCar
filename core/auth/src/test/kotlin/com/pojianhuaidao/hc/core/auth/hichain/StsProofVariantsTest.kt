@@ -22,15 +22,33 @@ class StsProofVariantsTest {
     @Test
     fun nextWrapsAroundAfterCount() {
         var variant = 0
-        repeat(StsProofVariants.COUNT) { variant = StsProofVariants.next(variant) }
+        repeat(StsProofVariants.SWEEP) { variant = StsProofVariants.next(variant) }
         assertEquals(0, variant)
     }
 
+    /**
+     * 0.3.67：推进顺序不再连续（peer-first 占 8..11），改按穷举优先级表走。
+     *
+     * 这里钉的是「一轮刚好把所有套数各走一遍、不重复、最后回到 0」，外加「现场已存的 #3 之后
+     * 下一格就是最可能的 #8」——这两条一破，实车穷举就会漏套或原地打转。
+     */
     @Test
-    fun nextAdvancesOneStep() {
-        for (variant in 0 until StsProofVariants.COUNT) {
-            assertEquals((variant + 1) % StsProofVariants.COUNT, StsProofVariants.next(variant))
+    fun nextFollowsSweepOrder() {
+        val seen = mutableListOf<Int>()
+        var variant = 0
+        repeat(StsProofVariants.SWEEP) {
+            seen += variant
+            variant = StsProofVariants.next(variant)
         }
+        assertEquals(0, variant)
+        assertEquals(StsProofVariants.SWEEP, seen.toSet().size)
+        assertEquals(listOf(0, 1, 2, 3, 8), seen.take(5))
+    }
+
+    /** 不在表里的变体号不许让推进跑飞：回到第一格。 */
+    @Test
+    fun nextFallsBackToFirstForUnknownVariant() {
+        assertEquals(0, StsProofVariants.next(10))
     }
 
     @Test
@@ -72,6 +90,22 @@ class StsProofVariantsTest {
         val binary = StsProofVariants.encodeId(selfId, variant = 3)
         assertEquals(32, binary.size)
         assertArrayEquals(selfId, StsProofVariants.encodeId(selfId, variant = 0))
+    }
+
+    /** 0.3.67：peer-first 把手机（对端）放前面，与官方函数在服务端的拼法一致。 */
+    @Test
+    fun peerFirstPutsPeerBeforeSelf() {
+        val proof = StsProofVariants.buildProof(selfEpk, selfId, peerEpk, peerId, variant = 8)
+        assertArrayEquals(peerEpk + peerId + selfEpk + selfId, proof)
+        assertTrue(StsProofVariants.isPeerFirst(8))
+        assertTrue(StsProofVariants.describe(8).contains("peer-first"))
+    }
+
+    /** peer-first + 二进制 id：四段都是 32 字节。 */
+    @Test
+    fun peerFirstBinaryIdProofHasExpectedLength() {
+        val proof = StsProofVariants.buildProof(selfEpk, selfId, peerEpk, peerId, variant = 9)
+        assertEquals(32 + 32 + 32 + 32, proof.size)
     }
 
     @Test

@@ -1,5 +1,15 @@
 > 版本号说明：0.3.62 / 0.3.63 / 0.3.64 已由 12-20 的另一条工作线占用（`8407b7f`、`d3c1b89`、`3a91587`、`004adef`，未并入 `main`，`output/` 里也有同名旧 APK：`HiCar-0.3.62-release-8407b7f.apk`、`HiCar-0.3.63-release-3a91587.apk`）。本线接着 0.3.61 往下修，占 0.3.65，避免现场混包。
 
+## 0.3.67（补上「对端在前」这一族口径 + 穷举不再被蓝牙名卡住）
+
+12-23 17:56 诊断日志（`hicar-diagnostics-20261223-175608.txt`，0.3.66 现场，22348 行）把 0.3.66 的穷举断点定死了：17:47:11 新进程 `AuthStarted(PIN_PAIRING)` 配对落库成功（PAKE 16B 指纹 `e5b7ae9b23ab7785`），17:47:14 `Authenticated(PIN_PAIRING)` 并投屏跑通；17:47:38 免码回连 `AuthStarted(TRUSTED_RECONNECT)`，STS-START 口径 `#2(raw,id=ascii,self-epk-pair)` → 手机 `0x8080/errorCode=17` → 本机按 0.3.66 设计保住记录、标待重配、3 秒后自动按 `#3(raw,id=bin,self-epk-pair)` 重拨 → **重拨在拨号前就放弃了**：「读不到这台手机的蓝牙名，不拨（STS 口径穷举重拨）」（第 21348 行）。整轮穷举因此永远停在第 1/12 套。
+
+- 修复（蓝牙名读不到不再阻断重拨）：`WirelessController.beginReconnect` 新增 `requirePhoneName`（默认 `true`，其它入口行为不变）。读到名字时顺手记进 `WirelessPreferences.rememberPhoneName`；读不到时先用上次记下的名字接着拨，口径穷举的重拨传 `requirePhoneName = false`，连缓存都没有就用地址顶替当业务标签——拨号只用地址，名字只是请手机开认证子通道时带的标签，日志会写明「用上次记下的…接着拨」或「用地址顶替」。
+- 修复（补上被漏掉的一族签名口径）：官方 hichain 的证明原文由同一个函数在两端拼装，**peer 在前、self 在后**；本机做服务端时 peer 就是手机，真正的原文应是 `epk_phone + id_phone + epk_car + id_car`。0.3.61 的 8 套（`self-first` / 公钥成对）全按「本机在前」，恰好一套都没覆盖这一族。新增 `FLAG_PEER_FIRST`（#8 ASCII raw、#9 bin raw、#12 ASCII sha256、#13 bin sha256），穷举顺序改为 `ORDER = 0,1,2,3,8,9,4,5,6,7,12,13`——现场存量 `#3` 的下一格就是最可能的 `#8`。
+- 修复（验签与本机签名对称）：`KeyAgreement.endResponse` 原来硬编码「对端在前」且哈希只看 `rawProof`，与签名侧不同步（变体 #4..#7 时本机签 SHA-256、验签却拿原文比）。现与 `startResponse` 同一变体、把「自己」换成对端调 `buildProof`，哈希口径跟随变体；STS-END 日志改打 `describe(variant)`。
+- 常量语义拆分：`StsProofVariants.COUNT` 改为**编号上界**（14），穷举套数看新增的 `SWEEP`（12），读盘校验改用 `isKnown()`——不再拿编号上界当循环上界（10/11 是含「公钥成对」位但被 peer-first 覆盖的空号）。
+- 判定口径：上车后点一次「开始连接」走 PIN 配对，拆链后让它自己跑穷举。日志关键字 `STS-START 签名口径=#8(raw,id=ascii,peer-first)`；若某套之后不再出现 `0x8080/errorCode=17` 而是 `STS-END` + 投屏，则该套被认可并自动固定为现场口径。整轮 12 套全被拒则说明 17 不在签名原文上，下一层查 `key_alias`、`peerUserType`、`service_id` 与手机侧 hilog。
+
 ## 0.3.66（穷举真正能跑完：PIN 配对成功不再当成「口径跑通」收口）
 
 12-23 12:20 诊断日志（`hicar-diagnostics-20261223-122039.txt`，0.3.65 现场，20260 行）证明 0.3.65 的穷举仍然只跑到 `1/8`。时间线：12:18:04 车主点「开始连接」→ 12:18:09 `AuthStarted(PIN_PAIRING)`（手机握手 `has_pin=true`，本机无可用配对记录）→ 12:18:11 `Authenticated(PIN_PAIRING)`，PAKE 16B 密钥（指纹 `61f0409db32c2c99`）→ 12:18:19 投屏跑通后拆链 → 12:18:39 `AuthStarted(TRUSTED_RECONNECT)`，STS-START 口径 `#1(raw,id=bin,self-first)` → 手机 `0x8080/errorCode=17` → **本机当场把这条刚建好的记录作废，剩余记录数=0** → 12:18:39.794「第 1/8 套口径被手机拒」→ 12:18:42 自动重拨 → 12:18:53 手机再按旧记录来，本机已经没有记录，判 `Ended(认证失败（NotTrusted）)`，穷举断在第 1 套。根因：0.3.65 把「认证跑通」一律当成「当前 STS 口径被手机认可」而 `finishSweep`，`keepPairingRecordOnReject` 跟着回 false；可 PIN 配对走的是 PAKE，压根没验过 STS 签名。首配成功反而把穷举的免作废保护关掉了。

@@ -375,6 +375,26 @@ class WirelessPreferences(context: Context) {
     }
 
     /**
+     * 0.3.67：记下每台手机的蓝牙名（地址大写 → 名字）。
+     *
+     * 12-23 17:47 现场：口径穷举想自动换下一套重拨，[com.pojianhuaidao.hc.wireless.WirelessController.beginReconnect]
+     * 却在「读不到这台手机的蓝牙名」就地放弃——刚被 17 拒掉那一刻系统蓝牙还没把名字缓存回来，于是穷举永远停在
+     * 第一套。拨号只需要地址，名字只是请手机开认证子通道时带的业务标签，用上次记下的名字足够。
+     */
+    fun rememberPhoneName(address: String, name: String) {
+        val key = address.trim().uppercase()
+        if (key.isEmpty() || name.isBlank()) return
+        prefs.edit { putString(KEY_PHONE_NAME_PREFIX + key, name) }
+    }
+
+    /** [rememberPhoneName] 记下的名字；没记过返回 null。 */
+    fun phoneNameOf(address: String): String? {
+        val key = address.trim().uppercase()
+        if (key.isEmpty()) return null
+        return prefs.getString(KEY_PHONE_NAME_PREFIX + key, null)?.takeIf { it.isNotBlank() }
+    }
+
+    /**
      * 旧设置「无线自动回连」：车机空闲时发 BLE 广播、开蓝牙监听，等手机自己连上来。已不再自动进入，设置页去掉了这一项，
      * 相关代码待删。
      */
@@ -468,6 +488,9 @@ class WirelessPreferences(context: Context) {
         private const val KEY_HOTSPOT_JOIN_FAILED_AT = "hotspot_join_failed_at"
 
         private const val KEY_KNOWN_PHONES = "known_phones"
+
+        /** 0.3.67：手机蓝牙名缓存键前缀（后面接大写的蓝牙地址）。 */
+        private const val KEY_PHONE_NAME_PREFIX = "phone_name_"
 
         /** 「连成功过的手机」最多记几台。 */
         const val MAX_KNOWN_PHONES = 5

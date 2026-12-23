@@ -12,7 +12,7 @@ import com.pojianhuaidao.hc.core.auth.hichain.StsProofVariants
  *
  * 存的值只影响本机签名，不涉及长期私钥与连接码，用普通 SharedPreferences 即可。
  *
- * 0.3.65 加「穷举进度」：`sweep_done` 决定这一轮 8 套口径还要不要继续试，
+ * 0.3.65 加「穷举进度」：`sweep_done` 决定这一轮口径（0.3.67 起 12 套）还要不要继续试，
  * [syncKeepRecord] 据此在每次连接开始前设 [StsProofVariants.keepPairingRecordOnReject]——
  * 穷举没走完就保住本机配对记录（否则 17 作废记录后下一趟直接 NotTrusted，变体永远推不动）。
  */
@@ -22,7 +22,7 @@ internal object StsVariantStore {
 
     private const val KEY_VARIANT = "variant"
 
-    /** 这一轮 8 套口径是否已经收口（某套跑通，或 8 套全部被拒）。 */
+    /** 这一轮口径是否已经收口（某套跑通，或整轮全部被拒；套数见 [StsProofVariants.SWEEP]）。 */
     private const val KEY_SWEEP_DONE = "sweep_done"
 
     /** 这一轮已经试掉几套（跨进程重启累计，落盘）。 */
@@ -31,7 +31,7 @@ internal object StsVariantStore {
     /** 读回上次用的变体；没存过或存了个越界值就回到 0（0.3.60 现场口径）。 */
     fun restore(context: Context) {
         val saved = prefs(context).getInt(KEY_VARIANT, 0)
-        val variant = if (saved in 0 until StsProofVariants.COUNT) saved else 0
+        val variant = if (StsProofVariants.isKnown(saved)) saved else 0
         StsProofVariants.current = variant
         if (variant != saved) prefs(context).edit().putInt(KEY_VARIANT, variant).apply()
         syncKeepRecord(context)
@@ -67,14 +67,14 @@ internal object StsVariantStore {
         val next = sweepRejects(context) + 1
         prefs(context).edit()
             .putInt(KEY_SWEEP_REJECTS, next)
-            .putBoolean(KEY_SWEEP_DONE, next >= StsProofVariants.COUNT)
+            .putBoolean(KEY_SWEEP_DONE, next >= StsProofVariants.SWEEP)
             .apply()
         syncKeepRecord(context)
         return next
     }
 
     /**
-     * 本轮收口：8 套口径全被拒，或某一套已经跑通。
+     * 本轮收口：整轮口径全被拒，或某一套已经跑通。
      *
      * 收口后 [StsProofVariants.keepPairingRecordOnReject] 回到 false，本机恢复 0.3.22 起的
      * 「17 后作废记录」，不再为穷举让路。

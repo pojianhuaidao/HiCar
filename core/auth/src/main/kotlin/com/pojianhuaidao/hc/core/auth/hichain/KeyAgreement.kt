@@ -381,14 +381,26 @@ internal class StsServer(
             base.setState(ProtocolState.ERROR)
             throw HcFailure(HcError.MEMCPY_ERROR)
         }
-        val message = peerEphemeralPublic + peerId + selfEphemeralPublic + selfId
-        val proof = if (rawProof) message else Sha256.digest(message)
+        // 0.3.67：验签原文与哈希口径跟本机签名完全对称——同一变体、把「自己」换成对端来拼。
+        // 变体 #8..#11 是 peer-first：本机签 `epk_peer + id_peer + epk_self + id_self`，验手机签名
+        // 就应拼成 `epk_self + id_self + epk_peer + id_peer`，正是官方函数在手机端的写法。
+        // 此前这里硬编码「对端在前」、哈希又只看 rawProof，与签名侧不同步（变体 #4..#7 时本机签
+        // SHA-256、验签却拿原文比，必不通过）。
+        val variant = if (rawProof) StsProofVariants.current else StsProofVariants.HISTORY
+        val message = StsProofVariants.buildProof(
+            selfEphemeralPublic = peerEphemeralPublic,
+            selfId = peerId,
+            peerEphemeralPublic = selfEphemeralPublic,
+            peerId = selfId,
+            variant = variant,
+        )
+        val proof = if (StsProofVariants.isRaw(variant)) message else Sha256.digest(message)
         val key = peerPublicKey()
         val verified = key != null && Ed25519Keys.verify(key, proof, signature)
         // 全量诊断：手机签名原文、手机签名、本机拼的原文、记录里的手机公钥，四样齐全才能离线判定
         // 「拼法不对」「记录的公钥不是它签名那把」「authData 封装不对」中的哪一种。
         AuthDiagnostics.emit(
-            "STS-END 验签=${if (verified) "通过" else "不等"} 签名口径=${if (rawProof) "raw" else "sha256"} " +
+            "STS-END 验签=${if (verified) "通过" else "不等"} 签名口径=${StsProofVariants.describe(variant)} " +
                 "signature(${signature.size}B)=${signature.diagHex()} " +
                 "我的原文(${message.size}B)=${message.diagHex()} " +
                 "我验的原文(${proof.size}B)=${proof.diagHex()} " +
