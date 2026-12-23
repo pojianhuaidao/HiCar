@@ -441,10 +441,19 @@ class HiCarAuthSession(
                     } else {
                         isFinished = true
                         if (failure is AuthFailure.Peer && mode == AuthMode.TRUSTED_RECONNECT) {
+                            // 0.3.66：这条诊断原来固定写「记录保留」，但认证层在穷举收口后是当真删记录
+                            // （12-23 12:18 现场同时打出「旧配对记录已作废…剩余记录数=0」和「记录保留…」，
+                            // 看导出的人没法判断该在哪边删设备）。按 recordRemoved 分两种说法。
+                            val kept = !(failure.recordRemoved ?: false)
                             actions += HiCarAuthAction.Note(
-                                "免码回连被手机拒绝（errorCode=${failure.errorCode}）：本机这台的记录保留并标记为待重配，" +
+                                if (kept) {
+                                    "免码回连被手机拒绝（errorCode=${failure.errorCode}）：本机这台的记录保留并标记为待重配，"
+                                } else {
+                                    "免码回连被手机拒绝（errorCode=${failure.errorCode}）：车机侧这条记录已当场作废，" +
+                                        "去手机上删掉这台车机后重新扫码/输码配对，"
+                                } +
                                     "真机确认时间=" + (failure.verifiedAt ?: "无") +
-                                    "，信任库记录数=" + (failure.recordCount ?: -1),
+                                    "，拒绝前信任库记录数=" + (failure.recordCount ?: -1),
                             )
                         }
                         actions += HiCarAuthAction.Failed(failure)

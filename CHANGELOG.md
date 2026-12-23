@@ -1,5 +1,14 @@
 > 版本号说明：0.3.62 / 0.3.63 / 0.3.64 已由 12-20 的另一条工作线占用（`8407b7f`、`d3c1b89`、`3a91587`、`004adef`，未并入 `main`，`output/` 里也有同名旧 APK：`HiCar-0.3.62-release-8407b7f.apk`、`HiCar-0.3.63-release-3a91587.apk`）。本线接着 0.3.61 往下修，占 0.3.65，避免现场混包。
 
+## 0.3.66（穷举真正能跑完：PIN 配对成功不再当成「口径跑通」收口）
+
+12-23 12:20 诊断日志（`hicar-diagnostics-20261223-122039.txt`，0.3.65 现场，20260 行）证明 0.3.65 的穷举仍然只跑到 `1/8`。时间线：12:18:04 车主点「开始连接」→ 12:18:09 `AuthStarted(PIN_PAIRING)`（手机握手 `has_pin=true`，本机无可用配对记录）→ 12:18:11 `Authenticated(PIN_PAIRING)`，PAKE 16B 密钥（指纹 `61f0409db32c2c99`）→ 12:18:19 投屏跑通后拆链 → 12:18:39 `AuthStarted(TRUSTED_RECONNECT)`，STS-START 口径 `#1(raw,id=bin,self-first)` → 手机 `0x8080/errorCode=17` → **本机当场把这条刚建好的记录作废，剩余记录数=0** → 12:18:39.794「第 1/8 套口径被手机拒」→ 12:18:42 自动重拨 → 12:18:53 手机再按旧记录来，本机已经没有记录，判 `Ended(认证失败（NotTrusted）)`，穷举断在第 1 套。根因：0.3.65 把「认证跑通」一律当成「当前 STS 口径被手机认可」而 `finishSweep`，`keepPairingRecordOnReject` 跟着回 false；可 PIN 配对走的是 PAKE，压根没验过 STS 签名。首配成功反而把穷举的免作废保护关掉了。
+
+- 修复（口径只在免码回连跑通时才锁定）：`WirelessController` 的 `SessionEvent.Authenticated` 分支改为按 `event.mode` 分流——`TRUSTED_RECONNECT` 跑通才 `finishSweep` 并打「被手机认可：固定为现场口径」；`PIN_PAIRING` 等其它模式调 `restartSweep`，日志写「配对跑通（…）：口径穷举重新开一轮——配对走 PAKE，不代表哪套 STS 证明签名口径被手机认可」。配对成功恰好说明手机侧记录刚刷新，之前的 17 不该算在这一轮头上。
+- 修复（诊断自相矛盾）：`HiCarAuthSession` 的 17 收尾诊断原来固定写「本机这台的记录保留并标记为待重配」，实际认证层在穷举收口后是当真删记录，同一处现场同时出现「剩余记录数=0」和「记录保留」。现按 `AuthFailure.Peer.recordRemoved` 分两种说法：真删了写「车机侧这条记录已当场作废，去手机上删掉这台车机后重新扫码/输码配对」，保留才写「记录保留并标记为待重配」；`信任库记录数` 改称「拒绝前信任库记录数」，避免和删除后的实际条数混淆。
+- 判定口径：修好后一次「首配成功 → 拆链 → 免码回连」应当连续打出「第 1/8」「第 2/8」……「第 8/8」，每趟之间不再出现 `NotTrusted`；某套之后不再有 `0x8080/errorCode=17` 且走到 STS-END 进投屏 → 该档就是手机认的；8 套全拒 → 17 与签名原文拼法无关，下一层转 `key_alias`（service_id + peer_id 生成规则）、`peerUserType`、`service_id` 常量与手机侧 hilog（重点 `hichain/deviceauth/verify`）。
+- 未动：8 套签名拼法本身、STS-END 验对端口径、`peerUserType = 0`、PAKE、本机身份与长期公钥、签名配置、投屏与播放链路、无线方式（仍写死 WiFi 直连组）、热点参数、`repairStalePairing = false`。
+
 ## 0.3.65（口径穷举自己跑完：17 不再当场作废配对记录，8 套一口气试到底）
 
 12-23 07:36 诊断日志（`hicar-diagnostics-20261223-073600.txt`，0.3.61 现场，39369 行）把 0.3.61 的穷举为什么跑不动钉死了。时间线：07:32:08 `AuthStarted(PIN_PAIRING)` → 07:32:11 PIN 配对落库 → 07:32:19 首帧视频（真机确认写入）→ 07:32:37 `AuthStarted(TRUSTED_RECONNECT)` → 07:32:38 STS 口径 `#0(raw,id=ascii,self-first)` → 手机 `0x8080/errorCode=17` → **本机当场把配对记录作废，剩余 0 台**，进 60 秒冷却并换到 `#1`。车主 07:32:54 点「开始连接」清掉冷却，07:33:06 手机仍按旧记录免码回连，本机却因为没有记录判 `Ended(认证失败（NotTrusted）)`，07:33:17 再起第 4 次连接。12-22 22:18 那份日志是同一形状。结论：17 后作废记录这个动作，把「换下一套口径再试」的前提取掉了——下一趟连 STS-START 都走不到就收尾，8 套口径永远停在第一套，每往下试一套都得人工重新 PIN 配对一次。

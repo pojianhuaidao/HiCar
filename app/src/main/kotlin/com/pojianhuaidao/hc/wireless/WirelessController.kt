@@ -1889,14 +1889,28 @@ class WirelessController(
                 closeAutoLePairing("认证已跑通")
                 // 0.3.60：这一趟已经通了，17 冷却与连拒计数一起作废——下次失败重新从 1 分钟起算。
                 clearPairingReject("认证已跑通")
-                // 0.3.65：这一趟通了，说明当前这套 STS 证明签名口径就是手机认的——固定住，并结束本轮穷举
-                // （keepPairingRecordOnReject 回 false，本机恢复「17 后作废配对记录」的老行为）。
-                if (!StsVariantStore.sweepDone(app)) {
-                    StsVariantStore.finishSweep(app)
+                // 0.3.66：只有「免码回连」跑通才说明当前这套 STS 证明签名口径被手机认了。
+                // PIN 配对跑通走的是 PAKE，压根没验过 STS。12-23 12:18 现场就是栽在这里：首配投屏成功后
+                // 被错当成「口径跑通」收了口，keepPairingRecordOnReject 跟着回 false，下一趟免码回连的 17
+                // 立刻把刚建好的配对记录作废（剩余记录数=0），第二套口径连 TRUSTED_RECONNECT 都进不去，
+                // 穷举断在 1/8。
+                if (event.mode == AuthMode.TRUSTED_RECONNECT) {
+                    if (!StsVariantStore.sweepDone(app)) {
+                        StsVariantStore.finishSweep(app)
+                        Log.i(
+                            TAG,
+                            "STS 证明签名口径 ${StsProofVariants.describe(StsProofVariants.current)} 被手机认可：" +
+                                "固定为现场口径，本轮口径穷举结束",
+                        )
+                    }
+                } else {
+                    // 刚配对成功 = 手机侧配对状态刚刷新，之前那些 17 不能算在这一轮头上：重开一轮穷举，
+                    // keep 标志回到 true，下一趟 17 不再作废这条新记录。
+                    StsVariantStore.restartSweep(app)
                     Log.i(
                         TAG,
-                        "STS 证明签名口径 ${StsProofVariants.describe(StsProofVariants.current)} 被手机认可：" +
-                            "固定为现场口径，本轮口径穷举结束",
+                        "配对跑通（${event.mode}）：口径穷举重新开一轮——配对走 PAKE，" +
+                            "不代表哪套 STS 证明签名口径被手机认可，下一趟免码回连照旧逐套试",
                     )
                 }
             }
