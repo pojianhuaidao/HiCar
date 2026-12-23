@@ -1,5 +1,20 @@
 > 版本号说明：0.3.62 / 0.3.63 / 0.3.64 已由 12-20 的另一条工作线占用（`8407b7f`、`d3c1b89`、`3a91587`、`004adef`，未并入 `main`，`output/` 里也有同名旧 APK：`HiCar-0.3.62-release-8407b7f.apk`、`HiCar-0.3.63-release-3a91587.apk`）。本线接着 0.3.61 往下修，占 0.3.65，避免现场混包。
 
+## 0.3.68（口径穷举改走被动通道，17 后不再自锁免码门禁）
+
+12-23 20:40 诊断日志（`hicar-diagnostics-20261223-204057.txt`，0.3.67 现场，25357 行）证明 0.3.65 以来那条「17 后自动换下一套口径」的路在**拨号方式和门禁标记**两处各断一次，12 套口径实际上只走到第 2 套（`#3`、`#8`）就再也推不动：
+
+- 断点一（拨号方向错了）：17 之后 `scheduleStsSweepReconnect` 走的是 `beginReconnect` → `Kind.RECONNECT`，即**车机主动拨手机**。现场第 4 次、第 9 次两次主动拨，手机都只连上控制通道 1~2 秒就自己关掉（日志「主动回连没成（手机关了蓝牙控制通道）」），认证子通道根本没建立，STS-START 一次都没发出去——变体号虽然推进了，但没有任何一套被真正验过。反过来，只要车机开着广播等，手机 1~2 秒内必定自己连上来并走 `TRUSTED_RECONNECT`（第 7 次、第 10 次现场即如此）。
+- 断点二（门禁被自己关掉）：17 时 `KotlinAccessoryAuthenticator` 在穷举期确实没删记录，但**仍然 `markReconnectPending`**，把记录标成「待重配」。而「待重配」正是免码门禁的开关：下一趟手机自连上来时本机按未信任处理（`isReconnectPending → peerTrusted=false`），握手完就收尾，日志停在第 10 次的「手机按旧记录免码回连被拒（NotTrusted）」，连 STS-START 都不发。
+
+修复：
+
+- 修复（穷举改走被动通道）：`scheduleStsSweepReconnect` 不再调 `beginReconnect`，改为 `begin(Kind.AUTO, bluetoothTrigger = "STS 口径穷举")`——清掉 0x180F 补配对入口与排队退避后重新开广播，等手机自己连回来。日志改为「口径穷举：重新开广播，等手机自己连回来」。
+- 修复（穷举期不标待重配）：`KotlinAccessoryAuthenticator` 在 `StsProofVariants.keepPairingRecordOnReject` 为真时不再调用 `trustStore.markReconnectPending`，`pending = false`，记录原样保留、免码门禁保持开着。日志改为「口径穷举中：本机配对记录原样保留、不标待重配」。12 套走完（`finishSweep`）后恢复 0.3.22 起的「17 后作废记录 + 进冷却」旧口径。
+- 语义澄清：12 套已经是「哈希口径(2) × id 编码(2) × 拼接顺序(3：self-first / 公钥成对 / peer-first)」的完整组合，`#8/#9/#12/#13` 就是 peer-first 那一族，无需再补差集。
+
+上车口径不变：PIN 配对 → 拆链 → 免码自动跑 12 套。这次应当能连续看到 `#8 → #9 → #4 → …` 一串 STS-START；某套后出现 `STS-END` + 直连组 + `VideoNegotiated` + `PROJECTING` 即锁定该口径。若 12 套全 17，说明 17 确实不在签名原文上，下一层转 `key_alias` / `peerUserType` / `service_id` / 手机侧 hilog——届时本机身份与服务端注册表是否一致会成为首要嫌疑。
+
 ## 0.3.67（补上「对端在前」这一族口径 + 穷举不再被蓝牙名卡住）
 
 12-23 17:56 诊断日志（`hicar-diagnostics-20261223-175608.txt`，0.3.66 现场，22348 行）把 0.3.66 的穷举断点定死了：17:47:11 新进程 `AuthStarted(PIN_PAIRING)` 配对落库成功（PAKE 16B 指纹 `e5b7ae9b23ab7785`），17:47:14 `Authenticated(PIN_PAIRING)` 并投屏跑通；17:47:38 免码回连 `AuthStarted(TRUSTED_RECONNECT)`，STS-START 口径 `#2(raw,id=ascii,self-epk-pair)` → 手机 `0x8080/errorCode=17` → 本机按 0.3.66 设计保住记录、标待重配、3 秒后自动按 `#3(raw,id=bin,self-epk-pair)` 重拨 → **重拨在拨号前就放弃了**：「读不到这台手机的蓝牙名，不拨（STS 口径穷举重拨）」（第 21348 行）。整轮穷举因此永远停在第 1/12 套。

@@ -275,14 +275,17 @@ class KotlinAccessoryAuthenticator(
                             runCatching { trustStore.peerRecordCount() }.getOrDefault(-1),
                     )
                 } else if (dropStaleRecordOnReject && StsProofVariants.keepPairingRecordOnReject) {
-                    // 0.3.65：穷举期保留记录，否则下一趟连 TRUSTED_RECONNECT 都走不到。
-                    pending = runCatching {
-                        trustStore.markReconnectPending(serviceId, peerId)
-                        true
-                    }.getOrElse { false }
+                    // 0.3.68：穷举期既不作废记录，也不标「待重配」。
+                    // 0.3.65 只做到「不作废」，却仍然 markReconnectPending；而「待重配」本身就是免码门禁的开关
+                    // （isReconnectPending → peerTrusted=false），下一趟手机自连上来会被按未信任处理：
+                    // 握手完就收尾，连 STS-START 都不发。12-23 20:40 现场第 8 次试 #8(raw,id=ascii,peer-first)
+                    // 被拒后记录了待重配，第 10 次手机连上来只走到「手机按旧记录免码回连被拒（NotTrusted）」，
+                    // 穷举断在第 2 套。穷举的本意就是「同一条免码回连通道，换一套签名口径再签一次」，
+                    // 这条门禁必须一直开着，直到本轮 12 套走完（finishSweep 之后才恢复旧口径）。
+                    pending = false
                     AuthDiagnostics.emit(
-                        "口径穷举中：本机配对记录保留（errorCode=$errorCode），只标待重配（待重配=$pending），" +
-                            "下一趟仍按免码回连换下一套签名口径再试；剩余记录数=" +
+                        "口径穷举中：本机配对记录原样保留、不标待重配（errorCode=$errorCode），" +
+                            "下一趟手机自连仍是免码回连，按下一套签名口径再试；剩余记录数=" +
                             runCatching { trustStore.peerRecordCount() }.getOrDefault(-1),
                     )
                 } else {

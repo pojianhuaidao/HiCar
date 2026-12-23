@@ -2430,30 +2430,23 @@ class WirelessController(
      */
     private fun scheduleStsSweepReconnect(why: String) {
         cancelStsSweepReconnect()
-        val address = wirelessPrefs.lastPhone
-        if (address == null) {
-            Log.i(TAG, "口径穷举：没记住上次连的手机，不自动重拨（$why）")
-            return
-        }
         val task = object : Runnable {
             override fun run() {
                 stsSweepTask = null
                 if (attempt != null || waitingForUi) return
                 if (exitedByUser || sleeping != null) return
-                // 0.3.65：重拨前把 0x180F 补配对入口、独占期、排队中的退避重开全清掉。
+                // 0.3.68：重开前把 0x180F 补配对入口、独占期、排队中的退避重开全清掉。
                 // 入口开着时手机在等扫码，跟免码回连抢的是同一台手机，留着只会让它两边都进不去。
                 closeAutoLePairing("口径穷举重拨")
                 cancelManualReopen()
-                Log.i(TAG, "口径穷举：自动重拨手机（$why）")
-                // 0.3.67：requirePhoneName = false —— 名字读不到也要拨。刚被 17 拒掉时系统蓝牙常
-                // 把名字丢掉，这一句以前让穷举每轮都停在第 1/套，8 套口径一次也没走完。
-                beginReconnect(
-                    address,
-                    "STS 口径穷举重拨",
-                    preemptWired = true,
-                    byUser = true,
-                    requirePhoneName = false,
-                )
+                Log.i(TAG, "口径穷举：重新开广播，等手机自己连回来（$why）")
+                // 0.3.68：这里以前是车机主动拨手机（[beginReconnect] → Kind.RECONNECT），12-23 20:40
+                // 现场证明这条路走不通：车机拨过去，手机连上控制通道 1~2 秒就自己关掉
+                // （第 4 次、第 9 次都是「主动回连没成（手机关了蓝牙控制通道）」），
+                // 认证子通道根本没建起来，STS-START 一次也没发出去，12 套口径永远停在 #3 之后的下一套。
+                // 反过来，只要车机开着广播等，手机 1~2 秒内必定自己连上来并走 TRUSTED_RECONNECT
+                // （第 7 次、第 10 次现场），STS 变体才有机会被验证。所以穷举改走被动通道。
+                begin(Kind.AUTO, bluetoothTrigger = "STS 口径穷举")
             }
         }
         stsSweepTask = task
