@@ -1,3 +1,18 @@
+> 版本号说明：0.3.62 / 0.3.63 / 0.3.64 已由 12-20 的另一条工作线占用（`8407b7f`、`d3c1b89`、`3a91587`、`004adef`，未并入 `main`，`output/` 里也有同名旧 APK：`HiCar-0.3.62-release-8407b7f.apk`、`HiCar-0.3.63-release-3a91587.apk`）。本线接着 0.3.61 往下修，占 0.3.65，避免现场混包。
+
+## 0.3.65（口径穷举自己跑完：17 不再当场作废配对记录，8 套一口气试到底）
+
+12-23 07:36 诊断日志（`hicar-diagnostics-20261223-073600.txt`，0.3.61 现场，39369 行）把 0.3.61 的穷举为什么跑不动钉死了。时间线：07:32:08 `AuthStarted(PIN_PAIRING)` → 07:32:11 PIN 配对落库 → 07:32:19 首帧视频（真机确认写入）→ 07:32:37 `AuthStarted(TRUSTED_RECONNECT)` → 07:32:38 STS 口径 `#0(raw,id=ascii,self-first)` → 手机 `0x8080/errorCode=17` → **本机当场把配对记录作废，剩余 0 台**，进 60 秒冷却并换到 `#1`。车主 07:32:54 点「开始连接」清掉冷却，07:33:06 手机仍按旧记录免码回连，本机却因为没有记录判 `Ended(认证失败（NotTrusted）)`，07:33:17 再起第 4 次连接。12-22 22:18 那份日志是同一形状。结论：17 后作废记录这个动作，把「换下一套口径再试」的前提取掉了——下一趟连 STS-START 都走不到就收尾，8 套口径永远停在第一套，每往下试一套都得人工重新 PIN 配对一次。
+
+- 变更（认证层不再作废）：`StsProofVariants` 新增 `keepPairingRecordOnReject`。为 true 时 `KotlinAccessoryAuthenticator` 收到 17 不删本机配对记录，只 `markReconnectPending`，诊断行改成「口径穷举中：本机配对记录保留（errorCode=17），只标待重配」；为 false 时保持 0.3.22 起的原厂行为（当场作废）。
+- 变更（穷举进度落盘）：`StsVariantStore` 增 `sweep_done` / `sweep_rejects`，配套 `sweepDone` / `sweepRejects` / `noteSweepReject` / `finishSweep` / `restartSweep` / `syncKeepRecord`。进度跨重开车机、重开应用累计，不会每次都从第 1 套重来。
+- 变更（连接前同步）：`WirelessController.begin()` 一开始就 `StsVariantStore.syncKeepRecord(app)`。17 是手机回的，认证层在处理 17 那一刻就决定删不删记录，等失败收尾分支再设开关已经晚了一趟。
+- 变更（自动穷举，不再要人守）：17 收尾分支改为——这一轮还没试完 8 套时，`pairingRejectedAt` 清零（不进冷却）、`pairingRejectStreak` 归零、不开 0x180F 补配对入口、直接 `handler.postDelayed` 3 秒后以 `byUser = true` 自动重拨，日志写「第 N/8 套口径被手机拒（17）：本机配对记录保留、不作风废，3000 毫秒后自动按 #K 重拨」。第 8 套也被拒才收口：`finishSweep` 恢复旧行为、进 10 分钟冷却、重播补配对入口，日志点名「17 不在签名口径上，下一层转 key_alias / peerUserType / 手机侧 hilog」。
+- 变更（跑通即锁定）：认证跑通时若本轮穷举未收口，`finishSweep` 并把当前口径固定为现场口径，日志写「STS 证明签名口径 #K 被手机认可：固定为现场口径，本轮口径穷举结束」。变体号本身不归零，下次失败仍从这一档起算。
+- 未动：PAKE、STS 证明的 8 套拼法本身（`StsProofVariants.buildProof` 与变体编码）、STS-END 验对端口径、`peerUserType = 0`、本机身份与长期公钥、签名配置、投屏与播放链路、无线方式（仍写死 WiFi 直连组）、热点参数、`repairStalePairing = false`（无线段仍未恢复 0.3.48 的「17 后保留连接等手机改走输码」，那条路 12-18 已证明是死路）。
+- 判定口径：某套口径之后不再出现 `0x8080/errorCode=17`、拿到 STS-END 进投屏 → 该档就是手机认的，日志会留「被手机认可：固定为现场口径」；8 套全部 17 → 与签名原文拼法无关，转 `key_alias` 生成规则（service_id + peer_id）、`peerUserType`、`service_id` 常量，以及手机侧 hilog（重点 `hichain/deviceauth/verify`）。
+- 已知边界：自动重拨依赖车机能开热点、界面在前台，车主退出应用或车机休眠时按既有规则不发邀请，日志会停在「第 N/8 套」。另外「退化」这一版只解决穷举能不能跑完，不保证某一套一定被手机认可——是否通过仍以真机日志里的「被手机认可」与 STS-END 为准，不以此版的离线自签自验作为结论。
+
 ## 0.3.61（STS 证明签名口径做成 8 套变体穷举：被 17 拒一次换一格）
 
 0.3.60 上车实测把范围收窄到底：PIN 配对成功、投屏正常；拆链后手机按旧记录免码回连，本机 STS-START 应答正常下发，手机立刻回 `0x8080/errorCode=17`（`VERIFY_PROOF_FAILED`）。车机日志同时证明本机 authId 与公钥、手机 authId 与上次成功会话完全一致——身份没漂。再看手机侧：删记录重配多次仍 17，而同一台手机能免码回连车上的原版 HiCar。于是问题只剩一个落点：**手机验本机 STS 证明时，签名原文的拼法不一致**。

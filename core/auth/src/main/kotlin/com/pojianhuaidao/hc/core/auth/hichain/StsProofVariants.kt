@@ -59,6 +59,18 @@ object StsProofVariants {
     @Volatile
     var current: Int = 0
 
+    /**
+     * 0.3.65：口径穷举期间为 true —— 手机以 17 拒掉本机证明时，认证层**不删**本机侧配对记录（只标待重配）。
+     *
+     * 12-23 07:32 现场日志暴露的死结：17 一回来就 `removePeer`，本机配对记录变 0 台；下一次连接手机
+     * 仍按旧记录免码回连，本机却因为没有记录直接判 NotTrusted 收尾，于是变体只能停在第 0 套，
+     * 每往下试一套都得人工重新 PIN 配对一次。穷举期间保留记录，下一趟仍是 TRUSTED_RECONNECT，
+     * 才可能把 8 套口径真正走完。由 app 层在每次连接开始前按 [com.pojianhuaidao.hc.wireless.StsVariantStore]
+     * 的穷举状态置位；穷举结束（跑通或 8 套全被拒）恢复 false，回到 0.3.22 起的「17 后作废记录」。
+     */
+    @Volatile
+    var keepPairingRecordOnReject: Boolean = false
+
     /** 变体是否直接签拼接原文（false = 先 SHA-256 再签）。 */
     fun isRaw(variant: Int): Boolean = (variant and FLAG_SHA256) == 0
 

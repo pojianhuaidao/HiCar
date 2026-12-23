@@ -31,6 +31,7 @@ import com.pojianhuaidao.hc.core.auth.hichain.PakeEndRequest
 import com.pojianhuaidao.hc.core.auth.hichain.PakeServer
 import com.pojianhuaidao.hc.core.auth.hichain.PakeStartRequest
 import com.pojianhuaidao.hc.core.auth.hichain.StsEndRequest
+import com.pojianhuaidao.hc.core.auth.hichain.StsProofVariants
 import com.pojianhuaidao.hc.core.auth.hichain.StsServer
 import com.pojianhuaidao.hc.core.auth.hichain.StsStartRequest
 import com.pojianhuaidao.hc.core.auth.hichain.draw
@@ -261,13 +262,27 @@ class KotlinAccessoryAuthenticator(
                 // 旧记录失效，于是手机删掉车机之后能立刻重新走验证码配对，不会被 0x8080 挡在门外。
                 // 这里照做：先真删这条记录（连同待重配标记、配对时间戳一起清），删不掉才退回「只标待重配」。
                 // 上面已经取过 recordWrittenAt / deniedVerifiedAt / deniedRecords，删除不影响拒绝点诊断。
+                // 0.3.65：口径穷举期间不作废（见 [StsProofVariants.keepPairingRecordOnReject]）——
+                // 作废了下一趟就变 NotTrusted，8 套签名口径永远走不到第 1 套。
                 recordRemoved = dropStaleRecordOnReject &&
+                    !StsProofVariants.keepPairingRecordOnReject &&
                     runCatching { trustStore.removePeer(serviceId, peerId) }.getOrDefault(false)
                 if (recordRemoved) {
                     pending = false
                     AuthDiagnostics.emit(
                         "车机侧旧配对记录已作废（errorCode=$errorCode）：这台手机下次来按未配对处理，" +
                             "手机删掉车机后可重新扫码/输码配对；剩余记录数=" +
+                            runCatching { trustStore.peerRecordCount() }.getOrDefault(-1),
+                    )
+                } else if (dropStaleRecordOnReject && StsProofVariants.keepPairingRecordOnReject) {
+                    // 0.3.65：穷举期保留记录，否则下一趟连 TRUSTED_RECONNECT 都走不到。
+                    pending = runCatching {
+                        trustStore.markReconnectPending(serviceId, peerId)
+                        true
+                    }.getOrElse { false }
+                    AuthDiagnostics.emit(
+                        "口径穷举中：本机配对记录保留（errorCode=$errorCode），只标待重配（待重配=$pending），" +
+                            "下一趟仍按免码回连换下一套签名口径再试；剩余记录数=" +
                             runCatching { trustStore.peerRecordCount() }.getOrDefault(-1),
                     )
                 } else {

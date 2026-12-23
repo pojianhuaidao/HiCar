@@ -260,6 +260,14 @@ class WirelessController(
     private var pairingRejectStreak = 0
 
     /**
+     * 0.3.65：口径穷举期间待执行的自动重拨（见 [scheduleStsSweepReconnect]）。
+     *
+     * 只在内存里：重开车机 / 重开应用后由下一次连接（蓝牙触发或用户点「开始连接」）重新起跑，
+     * 变体号与穷举进度本身落在 [StsVariantStore] 里，不会从头再来。
+     */
+    private var stsSweepTask: Runnable? = null
+
+    /**
      * 0.3.60：17 冷却期内按 [LE_PAIRING_REPLAY_MS] 周期重播补配对入口。
      *
      * 0x180F 带名广播不是一直有效的：界面不可见超过 [LePairingSession.AWAY_LIMIT_MS] 入口会自己关掉，
@@ -874,6 +882,10 @@ class WirelessController(
     ) {
         // 已经有人（用户点开始、蓝牙触发……）把连接开起来了：还没到点的「失败后重开」就不用了。
         cancelManualReopen()
+        // 0.3.65：17 是手机回的，认证层在处理 17 那一刻就决定要不要作废本机配对记录，所以
+        // 「这一轮口径穷举还没走完就保住记录」必须在这里同步，等失败收尾再设已经晚了一趟。
+        StsVariantStore.syncKeepRecord(app)
+        cancelStsSweepReconnect()
         if (attempt != null) return
         // 退出应用、车机休眠：后台任何入口都不再开新播放/新广播（熄火锁车后手机不该再收到邀请）。
         if (exitedByUser || sleeping != null) {
@@ -1877,6 +1889,16 @@ class WirelessController(
                 closeAutoLePairing("认证已跑通")
                 // 0.3.60：这一趟已经通了，17 冷却与连拒计数一起作废——下次失败重新从 1 分钟起算。
                 clearPairingReject("认证已跑通")
+                // 0.3.65：这一趟通了，说明当前这套 STS 证明签名口径就是手机认的——固定住，并结束本轮穷举
+                // （keepPairingRecordOnReject 回 false，本机恢复「17 后作废配对记录」的老行为）。
+                if (!StsVariantStore.sweepDone(app)) {
+                    StsVariantStore.finishSweep(app)
+                    Log.i(
+                        TAG,
+                        "STS 证明签名口径 ${StsProofVariants.describe(StsProofVariants.current)} 被手机认可：" +
+                            "固定为现场口径，本轮口径穷举结束",
+                    )
+                }
             }
             // 0.3.54：正在等车主在手机上输连接码——这时卡的是人，不计入「热点不通」的等待（[startHotspotWatch]）。
             is SessionEvent.AuthStarted -> {
@@ -2169,6 +2191,33 @@ class WirelessController(
             current.stopReason == null && !wirelessPrefs.wiredOnly && !wiredActive()
         ) {
             Log.i(TAG, "手机按旧记录免码回连被拒（${reason.failure}）：这台手机已标成待重配，改为等扫码/输码，不再自动免密重试")
+            // 0.3.65：手机以 17 拒掉本机证明时，先看这一轮 8 套口径试完没有。没试完就继续自动试下去：
+            // 保留本机配对记录、不进冷却、不开补配对入口，隔 [STS_SWEEP_GAP_MS] 自动换下一套重拨。
+            // 12-23 07:32 现场日志证明原来的「17 就作废记录 + 等车主手点开始连接」走不通：
+            // 记录作废成 0 台后，下一趟手机还按旧记录免码回连、本机却判 NotTrusted 直接收尾，
+            // 8 套口径永远停在第一套，还得每换一套都人工重新 PIN 配对一次。
+            if (reason.failure.isPeerProofRejected) {
+                val swept = StsVariantStore.noteSweepReject(app)
+                val nextVariant = StsVariantStore.advance(app)
+                if (swept < StsProofVariants.COUNT) {
+                    pairingRejectedAt = 0L
+                    pairingRejectStreak = 0
+                    Log.i(
+                        TAG,
+                        "第 $swept/${StsProofVariants.COUNT} 套口径被手机拒（17）：本机配对记录保留、不作风废，" +
+                            "${STS_SWEEP_GAP_MS} 毫秒后自动按 ${StsProofVariants.describe(nextVariant)} 重拨",
+                    )
+                    scheduleStsSweepReconnect(reason.failure.toString())
+                    refreshIdleStatus("STS 口径穷举中")
+                    return
+                }
+                StsVariantStore.finishSweep(app)
+                Log.i(
+                    TAG,
+                    "${StsProofVariants.COUNT} 套 STS 证明签名口径全部被手机拒（17）：17 不在签名口径上——" +
+                        "下一层转 key_alias / peerUserType / 手机侧 hilog；本机恢复「17 后作废配对记录」并进冷却",
+                )
+            }
             // 0.3.22：光等用户「去手机上删记录再扫码」不够——手机那边看到的是连接失败，用户不知道该怎么办。
             // 这里直接把补配对入口开起来（LePairingPeripheral 的 0x180F 服务 + 带设备名的广播），
             // 手机在 HiCar 里重新扫码/输码就能配上，不用再等用户翻到设置页手动点「补配对」。
@@ -2183,13 +2232,10 @@ class WirelessController(
                 pairingRejectedAt = SystemClock.elapsedRealtime()
                 // 0.3.60：连拒次数决定这次退多久，第 1 次只退 1 分钟，别让车主当场补配完还干等着。
                 pairingRejectStreak++
-                // 0.3.61：手机拒掉的是本机这套证明签名口径——换下一套，下次回连按新口径签（STS-START 日志里能看到变体号）。
-                // 8 套（id 编码 × 拼接顺序 × 是否预哈希）走完一轮还不通，说明 17 不在口径上。
-                val nextVariant = StsVariantStore.advance(app)
                 Log.i(
                     TAG,
                     "进 17 冷却 ${pairingRejectCooldownMillis()} 毫秒（第 $pairingRejectStreak 次被拒）：" +
-                        "后台不再自动拨这台手机，等用户手动触发回连；STS 证明签名口径换到 ${StsProofVariants.describe(nextVariant)}",
+                        "后台不再自动拨这台手机，等用户手动触发回连",
                 )
                 // 0.3.60：补配对入口按周期重播，覆盖整个冷却期——车主晚拿出手机也还能扫到 0x180F。
                 startPairingEntranceReplay()
@@ -2350,6 +2396,44 @@ class WirelessController(
      * 开不起来（没权限、蓝牙关着）只记日志：本次失败照常上报，等用户手动处理。
      * 每次新建实例——[LePairingSession] 自己 start 过一次之后不能重开，关掉即作废。
      */
+    /**
+     * 0.3.65：口径穷举期间，被 17 拒掉之后隔 [STS_SWEEP_GAP_MS] 自动换个口径重拨。
+     *
+     * 为什么必须自动拨：0.3.61 的做法是「拒一次 → 进冷却 → 等车主点开始连接」，现场日志里车主
+     * 每点一次才推进一套，一轮 8 套要人守半个小时；而且 17 当场把配对记录作废掉了，下一趟根本
+     * 走不到 STS-START 就已经 NotTrusted 收尾。现在记录保住（[StsVariantStore.syncKeepRecord]）、
+     * 冷却不进，这一趟就能自己把 8 套走完。
+     */
+    private fun scheduleStsSweepReconnect(why: String) {
+        cancelStsSweepReconnect()
+        val address = wirelessPrefs.lastPhone
+        if (address == null) {
+            Log.i(TAG, "口径穷举：没记住上次连的手机，不自动重拨（$why）")
+            return
+        }
+        val task = object : Runnable {
+            override fun run() {
+                stsSweepTask = null
+                if (attempt != null || waitingForUi) return
+                if (exitedByUser || sleeping != null) return
+                // 0.3.65：重拨前把 0x180F 补配对入口、独占期、排队中的退避重开全清掉。
+                // 入口开着时手机在等扫码，跟免码回连抢的是同一台手机，留着只会让它两边都进不去。
+                closeAutoLePairing("口径穷举重拨")
+                cancelManualReopen()
+                Log.i(TAG, "口径穷举：自动重拨手机（$why）")
+                beginReconnect(address, "STS 口径穷举重拨", preemptWired = true, byUser = true)
+            }
+        }
+        stsSweepTask = task
+        handler.postDelayed(task, STS_SWEEP_GAP_MS)
+    }
+
+    /** 撤掉待执行的口径穷举重拨（有新的连接开始、或已经跑完时）。 */
+    private fun cancelStsSweepReconnect() {
+        stsSweepTask?.let { handler.removeCallbacks(it) }
+        stsSweepTask = null
+    }
+
     private fun openAutoLePairing(why: String, stalePairing: Boolean = false) {
         if (LePairingNames.active != null) {
             Log.i(TAG, "补配对入口已经开着（$why），不重复开")
@@ -2573,6 +2657,14 @@ class WirelessController(
          * 再让他干等 10 分钟只会以为车机坏了。只有「1 分钟后又撞一次 17」才升级到 10 分钟。
          */
         const val PAIRING_REJECT_COOLDOWN_FIRST_MS = 60_000L
+
+    /**
+     * 0.3.65：STS 证明签名口径穷举时，两套口径之间的间隔。
+     *
+     * 手机侧那条连接刚以 17 收场，它自己的状态机要一两秒才复位；等太久了没用（口径推进不看时间），
+     * 等太短又容易在手机还没清干净时被当成重复连接。3 秒实测够用，8 套连起来约半分钟。
+     */
+    const val STS_SWEEP_GAP_MS = 3_000L
 
         /**
          * 0.3.60：17 冷却期内补配对入口的重播间隔。
