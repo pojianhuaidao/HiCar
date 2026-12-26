@@ -46,8 +46,10 @@ class CarHotspotAuto(
      * 这里接「按原配置关一次再开一次」（[ShellSoftApRebuild] → `SoftApRebuildMain`，自带 `cmd wifi start-softap` 兜底）：
      * 返回 null 表示已开起来，返回字符串表示没成的理由。
      *
-     * 只在 `UNSUPPORTED` / `DENIED` 时调用，其它结果不动 —— 那些是「真开着」或「真超时」，再补一次只会多关一次车主的热点。
+     * 0.3.69：已停用。补开用的是 `stopSoftAp` + `startSoftAp`，这台车机上 stop 生效、start 失败，
+     * 等于亲手把车主开着的热点关掉（见 12-18 日志）。参数留着只为不动调用方签名。
      */
+    @Suppress("unused")
     private val softAp: (() -> String?)? = null,
 ) {
     enum class Phase { IDLE, CHECKING, OPENING, OPEN, CLOSING }
@@ -157,41 +159,24 @@ class CarHotspotAuto(
                 log("车机热点本来就开着（不是 HiCar 开的），用完不关")
             }
             AdbSwitchResult.FAILED -> {
-                owner = id
-                log("自动打开车机热点结果不明（$result），结束时照样关")
+                // 0.3.69：结果不明（超时没回报）不再认领。以前这里认领 owner=id，会话结束就关一次热点；
+                // 12-26 现场车主报「莫名其妙把热点干掉」，就是这条把车主自己开着的热点当成 HiCar 开的关掉了。
+                // 认领只有一个正当理由：确实看到热点从关到开（DONE / 补开成功）。看不清就一律不碰。
+                if (!hadPending) journal.pending = false
+                log("自动打开车机热点结果不明（$opened）：不认领、结束时不关，免得把车主自己开的热点关掉")
             }
             else -> {
-                // 0.3.58：这台车机的开关小程序只会回 UNSUPPORTED（反射入口取不到），但热点配置本身读得到，
-                // 所以再用「按原配置关一次再开一次」补一次；补起来了就跟正常打开一样，结束时照样交还车主。
-                val rebuildable = opened == AdbSwitchResult.UNSUPPORTED || opened == AdbSwitchResult.DENIED
-                val rebuildFailure = if (rebuildable) openByRebuild() else null
-                if (rebuildable && rebuildFailure == null) {
-                    owner = id
-                    result = AdbSwitchResult.DONE
-                    log("自动打开车机热点：开关小程序说「$opened」，改用系统自带的热点命令按原配置开回来了，这次连接结束时关掉")
-                } else {
-                    // 什么都没改；之前留下的待关记号保留。
-                    if (!hadPending) journal.pending = false
-                    log(
-                        if (rebuildFailure == null) {
-                            "没能自动打开车机热点：$opened"
-                        } else {
-                            "没能自动打开车机热点：$opened，补开也没成（$rebuildFailure）"
-                        },
-                    )
-                }
+                // 0.3.69：不再用「按原配置关一次再开一次」补开热点。
+                // 0.3.58 加它是想在这台车机上把热点开起来，但补开的实现是 stopSoftAp + startSoftAp：
+                // 12-18 日志里 stop 生效、start 失败（start_unsupported），结果车主原本开着的热点被关掉，
+                // 连接还照样没成。车主报的「热点莫名其妙被干掉」就是这条。
+                // 自动开热点在这台车机上本来就指望不上，那就干脆一点都别碰：开关不认，就只记日志。
+                if (!hadPending) journal.pending = false
+                log("没能自动打开车机热点：$opened（不补开、也不关，热点交给车主自己管）")
             }
         }
         update(if (owner == id) Phase.OPEN else Phase.IDLE, result)
         return result
-    }
-
-    /** 用「按原配置关一次再开一次」的小程序补开热点：null 表示开起来了，否则是没成的理由。 */
-    private fun openByRebuild(): String? {
-        val opener = softAp ?: return "这台车机没有接上补开热点的通道"
-        return runCatching { opener() }.getOrElse { error ->
-            "补开热点时出错（${error.javaClass.simpleName}: ${error.message}）"
-        }
     }
 
     private fun closeNow(retry: Boolean = false) {

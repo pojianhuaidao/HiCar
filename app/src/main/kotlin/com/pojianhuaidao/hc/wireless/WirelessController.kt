@@ -268,6 +268,24 @@ class WirelessController(
     private var stsSweepTask: Runnable? = null
 
     /**
+     * 0.3.69：口径穷举改走被动通道后，被动重开的轮数。
+     *
+     * 被动等待不会再收到 17（手机不连上来就没有 17），[StsVariantStore] 的套数根本推不动，
+     * 所以这里单独数轮数：超过 [STS_SWEEP_PASSIVE_LIMIT] 就本轮收口、转回等扫码/输码，
+     * 不能像 0.3.68 那样无声无息一轮轮等下去，车主看到的就是「一直连不上、什么都不动」。
+     */
+    private var stsSweepPassiveRounds = 0
+
+    /**
+     * 0.3.69：下一次连接强行把二维码 + 连接码都摆出来（用完即清）。
+     *
+     * 0.3.68 穷举期不再标「待重配」，[WirelessController] 里按 [TrustStore.trustedPeerCount] 推出来的
+     * 「只给二维码」就一直成立，手机侧记录一旦对不上，车主手上根本没码可输。穷举被动等待超限后
+     * 用这个标志把配对入口抢回来一次：车主能扫码/输码，就不至于「连都连不上」。
+     */
+    private var forcePairingCode = false
+
+    /**
      * 0.3.60：17 冷却期内按 [LE_PAIRING_REPLAY_MS] 周期重播补配对入口。
      *
      * 0x180F 带名广播不是一直有效的：界面不可见超过 [LePairingSession.AWAY_LIMIT_MS] 入口会自己关掉，
@@ -1026,9 +1044,13 @@ class WirelessController(
         val carHotspot: CarHotspotSettings? = (route as? WirelessRoute.Hotspot)?.settings
         val carHotspotAutoOpen = CarHotspotAutoPreferences(app).enabled
         val carHotspotRebuild = wirelessPrefs.carHotspotRebuild
+        // 0.3.69：被动等待（Kind.AUTO）不自动开关车机热点。自动进入的等待会一轮轮重来（口径穷举期间
+        // 每 3 秒一轮），每轮都 open 一次、收尾 close 一次，车主看到的就是「热点莫名其妙被干掉、还连不上」。
+        // 被动等待只复用车主此刻开着的热点；热点关着就走直连组，不替车主开关。
+        val autoHotspotSwitch = carHotspotAutoOpen && kind != Kind.AUTO
         val current = Attempt(
             ++attemptCounter, kind, config, adapter, identity.host, beacon, bluetoothTrigger, reconnect, resumeWiredAfter, directGroup,
-            carHotspot, carHotspotAutoOpen, carHotspotRebuild, dial,
+            carHotspot, autoHotspotSwitch, carHotspotRebuild, dial,
         )
         attempt = current
         // 点「开始」顺带拨的也记进拨号规则：自动拨号不再叠着拨这台手机。
@@ -1066,9 +1088,18 @@ class WirelessController(
         )
         setAutoHold(null)
         // 记着的手机全在「待重配」里（都拒过免码回连）：这次别再净拨免密，直接按新手机处理，摆出二维码 + 连接码。
-        val pendingOnly = trustStore.peerCount > 0 && trustStore.trustedPeerCount == 0
+        // 0.3.69：口径穷举进行中也要摆连接码。0.3.68 为了保住配对记录，穷举期不再标「待重配」，
+        // 于是这里恒判 false、首页只给二维码不给连接码——手机侧记录一旦对不上，车主手上没有码可输，
+        // 「回连不了」就变成「连都连不上」。穷举是车机自己在试口径，不该把车主的配对入口一起关掉。
+        val sweepPending = !StsVariantStore.sweepDone(app) && StsVariantStore.sweepRejects(app) > 0
+        val pendingOnly = trustStore.peerCount > 0 && (trustStore.trustedPeerCount == 0 || sweepPending)
         if (pendingOnly) {
-            Log.i(TAG, "第 ${current.id} 次无线连接：记着的 ${trustStore.peerCount} 台手机都在待重配，本次直接给二维码 + 连接码")
+            Log.i(
+                TAG,
+                "第 ${current.id} 次无线连接：记着的 ${trustStore.peerCount} 台手机都在待重配" +
+                    (if (sweepPending) "（或口径穷举进行中，已试 ${StsVariantStore.sweepRejects(app)} 套）" else "") +
+                    "，本次直接给二维码 + 连接码",
+            )
         }
         apply(
             WirelessSignal.AttemptStarted(
@@ -1076,14 +1107,16 @@ class WirelessController(
                 addressMismatch,
                 autoReconnect = kind == Kind.AUTO,
                 direct = directGroup,
-                // 设置里点了「新增」、或者记着的手机全待重配时强制双显；其余情况按默认（有可信设备就只给二维码）。
-                pairMode = if (manualAddRequested || pendingOnly) PairMode.MANUAL_ADD else PairMode.AUTO,
+                // 设置里点了「新增」、记着的手机全待重配、或穷举被动等待已超限时强制双显；
+                // 其余情况按默认（有可信设备就只给二维码）。
+                pairMode = if (manualAddRequested || pendingOnly || forcePairingCode) PairMode.MANUAL_ADD else PairMode.AUTO,
                 // 台数按「可信且不在待重配」算：全是待重配设备时这里就是 0，界面必须给二维码 + 连接码，
                 // 不能出现「设置里列着手机、首页却只摆二维码不给码」。
-                rememberedPeers = trustStore.trustedPeerCount,
+                rememberedPeers = if (forcePairingCode) 0 else trustStore.trustedPeerCount,
             ),
         )
         manualAddRequested = false
+        forcePairingCode = false
         current.runner.start()
         watchTermination(current)
         // 0.3.54：走车机自带热点时盯着「手机连端口」这一段，卡住就当场改直连（见 [startHotspotWatch]）。
@@ -1905,6 +1938,8 @@ class WirelessController(
                 // 立刻把刚建好的配对记录作废（剩余记录数=0），第二套口径连 TRUSTED_RECONNECT 都进不去，
                 // 穷举断在 1/8。
                 if (event.mode == AuthMode.TRUSTED_RECONNECT) {
+                    // 0.3.69：免码回连跑通，被动轮数归零，下次再出问题从头数。
+                    stsSweepPassiveRounds = 0
                     if (!StsVariantStore.sweepDone(app)) {
                         StsVariantStore.finishSweep(app)
                         Log.i(
@@ -2435,6 +2470,23 @@ class WirelessController(
                 stsSweepTask = null
                 if (attempt != null || waitingForUi) return
                 if (exitedByUser || sleeping != null) return
+                // 0.3.69：被动等待有上限。等不到手机就没有 17，套数推不动，只能靠轮数收口，
+                // 否则界面永远停在「等回连」，车主既连不上也拿不到码。
+                if (stsSweepPassiveRounds >= STS_SWEEP_PASSIVE_LIMIT) {
+                    stsSweepPassiveRounds = 0
+                    StsVariantStore.finishSweep(app)
+                    Log.i(
+                        TAG,
+                        "口径穷举被动等了 $STS_SWEEP_PASSIVE_LIMIT 轮手机都没自己连上来：本轮收口，" +
+                            "恢复「17 后作废记录」，改为摆出二维码 + 连接码等车主重配",
+                    )
+                    openAutoLePairing("口径穷举被动等待超限", stalePairing = true)
+                    refreshIdleStatus("回连没成：请在手机上删掉这台车机后重新配对")
+                    forcePairingCode = true
+                    begin(Kind.MANUAL)
+                    return
+                }
+                stsSweepPassiveRounds++
                 // 0.3.68：重开前把 0x180F 补配对入口、独占期、排队中的退避重开全清掉。
                 // 入口开着时手机在等扫码，跟免码回连抢的是同一台手机，留着只会让它两边都进不去。
                 closeAutoLePairing("口径穷举重拨")
@@ -2690,6 +2742,15 @@ class WirelessController(
      * 等太短又容易在手机还没清干净时被当成重复连接。3 秒实测够用，8 套连起来约半分钟。
      */
     const val STS_SWEEP_GAP_MS = 3_000L
+
+    /**
+     * 0.3.69：口径穷举被动重开的上限轮数。
+     *
+     * 只要 4 轮（约 12 秒）。被动等待期间手机不连上来就收不到 17，[StsVariantStore] 的套数推不动，
+     * 再开一万次广播也是同一套口径原地空转；手机若愿意自连，3 秒内就上了。
+     * 到点就本轮收口、恢复「17 后作废记录」并摆出二维码 + 连接码，把控制权交回车机主。
+     */
+    const val STS_SWEEP_PASSIVE_LIMIT = 4
 
         /**
          * 0.3.60：17 冷却期内补配对入口的重播间隔。
