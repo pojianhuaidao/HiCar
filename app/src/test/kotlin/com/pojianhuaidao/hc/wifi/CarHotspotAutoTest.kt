@@ -91,13 +91,16 @@ class CarHotspotAutoTest {
     }
 
     @Test
-    fun anUnclearOpenIsClosedAnyway() {
+    fun anUnclearOpenLeavesTheHotspotAlone() {
+        // 0.3.69：结果不明（超时没回报）不再认领、不再收尾关一次。
+        // 认领只会误伤车主自己开着的热点，而看不清就代表大概率没开成，没什么可关的。
         results.addLast(AdbSwitchResult.FAILED)
         auto.open(1)
-        assertTrue(journal.pending)
-        auto.close(1)
-        assertEquals(listOf("start", "stop"), calls)
         assertFalse(journal.pending)
+        auto.close(1)
+        assertEquals(listOf("start"), calls)
+        auto.recover("测试")
+        assertEquals(listOf("start"), calls)
     }
 
     @Test
