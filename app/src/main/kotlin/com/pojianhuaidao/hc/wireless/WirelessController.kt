@@ -156,11 +156,12 @@ class WirelessController(
         StsProofVariants.forced = BuildConfig.STS_VARIANT
         // 0.3.61：把上次用的 STS 证明签名口径读回来（手机 17 拒一次换一格，见 [StsVariantStore]）。
         StsVariantStore.restore(app)
-        if (StsProofVariants.isFixed) {
+        if (StsProofVariants.pinned) {
+            val how = if (StsProofVariants.isFixed) "固定口径测试包" else "口径穷举已关闭（0.3.73）"
             Log.i(
                 TAG,
-                "固定口径测试包：本包只用 ${StsProofVariants.describe(StsProofVariants.current)}，" +
-                    "被 17 拒不推进、不作废配对记录（版本 ${BuildConfig.VERSION_NAME}）",
+                "$how：本机只用 ${StsProofVariants.describe(StsProofVariants.current)}，" +
+                    "被 17 拒不推进、不自动重拨、不作废配对记录（版本 ${BuildConfig.VERSION_NAME}）",
             )
         }
     }
@@ -2291,18 +2292,21 @@ class WirelessController(
             // 0.3.71：固定口径测试包（一套口径一个包）。本包只负责验证包自己钉死的那一套，
             // 17 回来就是这一套的结论：口径不推进、配对记录保留、不开补配对入口、不进冷却、
             // 不自动重拨——车主装下一个包直接接着测下一套，不用等车机自己一趟趟穷举。
-            if (reason.failure.isPeerProofRejected && StsProofVariants.isFixed) {
+            // 0.3.73：口径穷举关闭时（默认）走同一条收尾——重配验证要的是干净的一趟结论，
+            // 不能被自动换口径 + 3 秒重拨混进来。
+            if (reason.failure.isPeerProofRejected && StsProofVariants.pinned) {
                 pairingRejectedAt = 0L
                 pairingRejectStreak = 0
                 stsSweepPassiveRounds = 0
                 val variant = StsProofVariants.current
+                val how = if (StsProofVariants.isFixed) "固定口径测试包" else "口径穷举已关闭"
                 Log.i(
                     TAG,
-                    "固定口径测试包：${StsProofVariants.describe(variant)} 被手机拒（17）——" +
-                        "本包结论＝这一套口径不成立。口径不推进、本机配对记录保留（下一包仍是免码回连），" +
-                        "请在车机上装下一个测试包继续测",
+                    "$how：${StsProofVariants.describe(variant)} 被手机拒（17）——" +
+                        "本趟结论＝这一套口径不成立。口径不推进、不自动重拨、本机配对记录保留，" +
+                        "可直接断开再连一趟复测，或回手机上删掉本机记录重新配对",
                 )
-                refreshIdleStatus("口径 $variant 被拒（17）：换下一个测试包")
+                refreshIdleStatus("口径 $variant 被拒（17）")
                 return
             }
             if (reason.failure.isPeerProofRejected) {

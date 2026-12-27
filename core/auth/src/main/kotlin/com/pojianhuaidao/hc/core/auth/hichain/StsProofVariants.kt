@@ -117,6 +117,31 @@ object StsProofVariants {
     val isFixed: Boolean get() = forced >= 0
 
     /**
+     * 0.3.73：是否按一轮 12 套口径自动穷举（手机 17 拒一次换一格）。
+     *
+     * 默认关。12 套已经被 0.3.71 的十二个固定口径包逐个证伪，车上再自动重拨只会把测试轮次烧掉，
+     * 还会把证据搅混——这次要验的是「手机重配后，配对写入的 authId 与回连时报文里的 authId 是否同形」，
+     * 中途自动换口径，17 到底该记在哪一套头上就说不清了。
+     *
+     * 关掉后口径钉在 [ANCHOR_VARIANT]（0.3.60 现场口径）；17 回来就是结论：不推进、不自动重拨、
+     * 不作废本机配对记录，车主可以连着免码回连几趟取证。
+     *
+     * 单测用 `-Dhicar.stsSweep=true` 打开，穷举推进逻辑照旧可回归。
+     */
+    @Volatile
+    var sweepEnabled: Boolean = System.getProperty("hicar.stsSweep", "false").toBoolean()
+
+    /**
+     * 0.3.73：口径是否已经钉死——固定口径测试包，或穷举关闭，任一成立。
+     *
+     * 钉死时的统一行为：口径不推进、17 不触发自动重拨、配对记录不作废。
+     */
+    val pinned: Boolean get() = isFixed || !sweepEnabled
+
+    /** 0.3.73：关掉穷举时使用的锚点口径——变体 0，即 0.3.60 现场口径。 */
+    const val ANCHOR_VARIANT = 0
+
+    /**
      * 当前使用的变体序号。由 app 层在读配置时写入、在手机拒绝后推进。
      * 允许任意线程读写：写只发生在一次连接收尾，读只在签名前。
      *

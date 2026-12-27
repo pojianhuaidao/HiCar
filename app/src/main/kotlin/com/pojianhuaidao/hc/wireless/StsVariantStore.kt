@@ -39,6 +39,18 @@ internal object StsVariantStore {
             syncKeepRecord(context)
             return
         }
+        // 0.3.73：穷举关掉后，车上留给上一轮的变体号（可能停在 #4/#7）一律清回锚点口径，
+        // 不然新包装上仍按上一轮的中间口径签，重配验证拿到的证据对不上锚点。
+        if (!StsProofVariants.sweepEnabled) {
+            StsProofVariants.current = StsProofVariants.ANCHOR_VARIANT
+            prefs(context).edit()
+                .putInt(KEY_VARIANT, StsProofVariants.ANCHOR_VARIANT)
+                .putBoolean(KEY_SWEEP_DONE, true)
+                .putInt(KEY_SWEEP_REJECTS, 0)
+                .apply()
+            syncKeepRecord(context)
+            return
+        }
         val saved = prefs(context).getInt(KEY_VARIANT, 0)
         val variant = if (StsProofVariants.isKnown(saved)) saved else 0
         StsProofVariants.current = variant
@@ -48,7 +60,7 @@ internal object StsVariantStore {
 
     /** 推进到下一套口径并写盘，返回新变体号。固定口径时不推进，永远返回钉死的那一套。 */
     fun advance(context: Context): Int {
-        if (StsProofVariants.isFixed) return StsProofVariants.current
+        if (StsProofVariants.pinned) return StsProofVariants.current
         val next = StsProofVariants.next(StsProofVariants.current)
         StsProofVariants.current = next
         prefs(context).edit().putInt(KEY_VARIANT, next).apply()
@@ -61,8 +73,9 @@ internal object StsVariantStore {
         prefs(context).edit().putInt(KEY_VARIANT, 0).apply()
     }
 
-    /** 这一轮穷举是否已收口。 */
-    fun sweepDone(context: Context): Boolean = prefs(context).getBoolean(KEY_SWEEP_DONE, false)
+    /** 这一轮穷举是否已收口。0.3.73：口径钉死（固定口径包或穷举关闭）时一律视为已收口。 */
+    fun sweepDone(context: Context): Boolean =
+        StsProofVariants.pinned || prefs(context).getBoolean(KEY_SWEEP_DONE, false)
 
     /** 这一轮已经试掉几套。 */
     fun sweepRejects(context: Context): Int = prefs(context).getInt(KEY_SWEEP_REJECTS, 0)
@@ -74,6 +87,9 @@ internal object StsVariantStore {
      * 永远走不满一轮。
      */
     fun noteSweepReject(context: Context): Int {
+        // 0.3.73：穷举关闭时不累计套数——套数一旦往上走，控制器那边的「还没走完」判断就会
+        // 接着排自动重拨，跟"关掉穷举"的初衷相反。
+        if (!StsProofVariants.sweepEnabled) return sweepRejects(context)
         val next = sweepRejects(context) + 1
         prefs(context).edit()
             .putInt(KEY_SWEEP_REJECTS, next)
@@ -102,6 +118,9 @@ internal object StsVariantStore {
      * 之前那些 17 不能算在这一轮头上。变体号不动，接着上次停下的那一套往下试。
      */
     fun restartSweep(context: Context) {
+        // 0.3.73：穷举关闭时不重开一轮——PIN 配对成功后本该"重开穷举"，关掉后不写状态，
+        // 让 17 分支直接落到「钉死口径」的收尾（不自动重拨、不作废记录）。
+        if (StsProofVariants.pinned) return
         prefs(context).edit()
             .putBoolean(KEY_SWEEP_DONE, false)
             .putInt(KEY_SWEEP_REJECTS, 0)
@@ -119,7 +138,9 @@ internal object StsVariantStore {
         // 0.3.71：固定口径测试包恒保住记录。车主一趟趟换包，若每个包都把记录作废一次，
         // 12 套就得重新 PIN 配对 12 次；保住记录时每套都是 TRUSTED_RECONNECT 免码回连，
         // 17 当场就是这一套的结论，换下一个包接着测即可。
-        StsProofVariants.keepPairingRecordOnReject = StsProofVariants.isFixed || !sweepDone(context)
+        // 0.3.73：穷举关闭（口径钉死）同样恒保住记录——重配验证要连着几趟免码回连取证，
+        // 一次 17 就把刚配好的记录删掉，下一趟又得回手机上重新扫码，验证根本走不下去。
+        StsProofVariants.keepPairingRecordOnReject = StsProofVariants.pinned || !sweepDone(context)
     }
 
     private fun prefs(context: Context) =

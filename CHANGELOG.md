@@ -1,5 +1,14 @@
 > 版本号说明：0.3.62 / 0.3.63 / 0.3.64 已由 12-20 的另一条工作线占用（`8407b7f`、`d3c1b89`、`3a91587`、`004adef`，未并入 `main`，`output/` 里也有同名旧 APK：`HiCar-0.3.62-release-8407b7f.apk`、`HiCar-0.3.63-release-3a91587.apk`）。本线接着 0.3.61 往下修，占 0.3.65，避免现场混包。
 
+## 0.3.73（关掉 STS 口径穷举，口径钉在锚点，供手机重配验证）
+
+- 关闭（默认关掉口径穷举）：`StsProofVariants.sweepEnabled` 默认 `false`（单测用 `-Dhicar.stsSweep=true` 打开）。12 套口径已由 0.3.71 十二个固定口径包逐个证伪，车上再自动重拨只会烧测试轮次，还会把「重配后 authId 是否同形」这条证据搅混。
+- 新增（钉死语义）：`StsProofVariants.pinned = isFixed || !sweepEnabled`。钉死时口径不推进、17 不排自动重拨、本机配对记录不作废——重配验证可以连着免码回连几趟取证，不必每失败一次就回手机重扫。
+- 修复（存量变体号）：`StsVariantStore.restore` 在穷举关闭时把车上残留的变体号清回锚点 `ANCHOR_VARIANT=0`（0.3.60 现场口径），并把 `sweep_done` 置真、套数清零，避免新包装上仍按上一轮的 #4/#7 签。
+- 修复（17 分支）：`WirelessController` 的「钉死口径」收尾从 `isFixed` 放宽到 `pinned`，日志按「固定口径测试包 / 口径穷举已关闭」分别说明；`noteSweepReject`、`advance`、`restartSweep`、`sweepDone`、`syncKeepRecord` 全部加穷举关闭保护，套数与自动重拨不再被推起来。
+- 诊断：`AuthCompatFlags.describe()` 增加「STS口径穷举=开/关」一项，起连日志即可确认本包不吃自动换口径。
+- 上车口径：手机删掉车机记录 → 重新扫码/PIN 配对 → 断开重连，看免码回连是否仍回 `0x8080 / errorCode=17`；仍未过则本趟结论直接落在「重配也救不回 authId 关联」这一层。
+
 ## 0.3.72（报文 authId 改 32 字节二进制，证明原文 id 同形；修 17 分支误删记录）
 修复（本机下发的 authId 形态错）：手机侧 authId 一律 64 位十六进制文本，而交换阶段（0x0003 EXCHANGE）解析出来的是 32 字节二进制。0.3.71 及以前把 64 位十六进制按 64 字节 ASCII 原样塞进报文（`hex()` 之后 128 个字符），手机 hichain 按 32 字节二进制建索引查对端记录，于是 `AuthMetaGetPeerMetaNodeIdByPeerAuthId# not found by authId` / `get meta node info fail`，免码门禁永远不放行。新增 `hichain/AuthIdForms` 做形态换算：线上（协议/存储主键）一律换算成 32 字节二进制；长度不是 64、或含非十六进制字符的 authId 原样返回，不做猜测性转换。
 新增（形态开关）：`AuthCompatFlags.authIdWire` 默认 `true` 走二进制口径，`false` 保持 0.3.71 的 ASCII 文本口径；单测由 `core/auth/build.gradle.kts` 的 test 任务注入 `hicar.authIdWire=false`，C 参考实现向量逐字节不变。

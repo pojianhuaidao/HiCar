@@ -1,5 +1,7 @@
 package com.pojianhuaidao.hc.core.auth
 
+import com.pojianhuaidao.hc.core.auth.hichain.StsProofVariants
+
 /**
  * 协议面兼容开关（0.3.64 起）。
  *
@@ -50,5 +52,6 @@ object AuthCompatFlags {
 
     internal fun describe(): String =
         "hiChainOperType=$hiChainOperType，取证日志=" + (if (forensicLogging) "开" else "关") +
-            "，authId形态=" + (if (authIdWireBinary) "binary32" else "ascii64")
+            "，authId形态=" + (if (authIdWireBinary) "binary32" else "ascii64") +
+            "，STS口径穷举=" + (if (StsProofVariants.sweepEnabled) "开" else "关")
 }
