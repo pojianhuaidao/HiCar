@@ -1123,12 +1123,16 @@ class WirelessController(
         startHotspotWatch(current)
     }
 
-    /** 第 [id] 次连接用的「自动打开车机热点」：只关这次连接自己打开的。 */
-    private fun hotspotSwitch(id: Int): CarHotspotSwitch? {
+    /** 第 [owner] 次连接用的「自动打开车机热点」：只关这次连接自己打开的。 */
+    private fun hotspotSwitch(owner: Attempt): CarHotspotSwitch? {
         val auto = carHotspotAuto ?: return null
         return object : CarHotspotSwitch {
-            override fun open(): String? = auto.open(id).hotspotOpenFailure()
-            override fun close() = auto.close(id)
+            override fun open(): String? = auto.open(owner.id).hotspotOpenFailure()?.also { failure ->
+                // 0.3.70：记下「这次开不了」，收尾的 [restoreCarHotspot] 不再拿同一套理由再撞一次。
+                owner.hotspotOpenRejected = true
+                Log.i(TAG, "[${owner.id}] 自动打开车机热点没成（$failure）：收尾不再重复补开")
+            }
+            override fun close() = auto.close(owner.id)
         }
     }
 
@@ -1626,6 +1630,14 @@ class WirelessController(
         @Volatile
         var hotspotMayBeOff = false
 
+        /**
+         * 0.3.70：这次连接里「自动打开车机热点」已经明确开不了（ADB 连不上、系统没有接口、没授权……）。
+         * 置了它，收尾的 [restoreCarHotspot] 不再拿同一套理由撞第二次：12-27 现场每轮收尾都多打一条
+         * 「车机热点没能开回来（ADB_OFF）」，而热点本来就不归我们管。
+         */
+        @Volatile
+        var hotspotOpenRejected = false
+
         /** 0.3.54：连接串发出的时刻（elapsedRealtime），0 表示还没发。热点路线据此算「等了多久手机还没连端口」。 */
         @Volatile
         var infoSentAtElapsed = 0L
@@ -1682,7 +1694,7 @@ class WirelessController(
                     // 车机自带热点是车主开的：不开本地热点，也不排「恢复车机 WiFi」。
                     CarHotspot(
                         app, car, events,
-                        if (carHotspotAutoOpen) hotspotSwitch(id) else null,
+                        if (carHotspotAutoOpen) hotspotSwitch(this@Attempt) else null,
                         if (carHotspotRebuild) hotspotRebuild(this@Attempt) else null,
                     ) {
                         Log.i(TAG, "[$id] 车机热点：$it")
@@ -2164,12 +2176,22 @@ class WirelessController(
      * 0.3.56 改成：这次连接把热点停掉过（[Attempt.hotspotMayBeOff]），或者这次既走直连又启动过车机热点，
      * 收尾就补开，不看设置。不满足这两条说明热点没被我们动过（纯直连时车机热点本来就关着），一律不碰 ——
      * 连接结束反而给车主多开一个热点，同样是改环境。
+     * 0.3.57 一度把判定写死成 true，12-27 现场证明这会让每轮直连收尾白撞一次打不开的 ADB，0.3.70 撤回。
      * [CarHotspotAuto.open] 本身幂等：热点还开着就是 `ALREADY_ON`，不动名称、口令、频段，也不接管车主的热点。
      */
     private fun restoreCarHotspot(current: Attempt) {
-        // 0.3.57：写死「连接结束就把车机热点开回来」，不再看这次碰没碰过热点、走的是哪条路。
-        val disturbed = true
-        if (!disturbed) return
+        // 0.3.70：回到「这次真动过热点才补开」，不再写死。
+        // 0.3.57 为了「车主退出后手机上找不到车机热点」把这里写死成 true，代价是每一轮连接收尾都去补开一次：
+        // 12-27 现场 4 轮连接打了 4 次「车机热点没能开回来（ADB_OFF）」。车主走的是 WiFi 直连组，热点从头到尾
+        // 由系统 tethering 自己管（dumpsys 里持有者是 com.android.networkstack.tethering，全日志没有一次
+        // stopSoftAp/startSoftAp），本应用既没停过也没开过，收尾的「补开」只是白撞一次连不上的本机 ADB。
+        // 另加一条：这次自动开热点已经确认开不了（[Attempt.hotspotOpenRejected]），就不撞第二次。
+        val disturbed = (current.hotspotMayBeOff || current.directGroup && current.carHotspotAutoOpen) &&
+            !current.hotspotOpenRejected
+        if (!disturbed) {
+            Log.i(TAG, "[${current.id}] 这次没动车机热点，收尾不碰它")
+            return
+        }
         val auto = carHotspotAuto
         if (auto == null) {
             Log.w(TAG, "[${current.id}] 收尾该补开车机热点，但应用里没有热点开关，补不了")
@@ -2261,6 +2283,11 @@ class WirelessController(
                 if (swept < StsProofVariants.SWEEP) {
                     pairingRejectedAt = 0L
                     pairingRejectStreak = 0
+                    // 0.3.70：这一轮手机确实自己连上来并给了 17，说明被动通道有效、套数真推进了，
+                    // 把「被动空转轮数」清零。以前这里不碰计数、[scheduleStsSweepReconnect] 每趟无条件 +1，
+                    // 于是 [STS_SWEEP_PASSIVE_LIMIT]=4 会先于 12 套到点：12-27 现场只试到 #0/#1 就被收口，
+                    // 12 套口径永远走不完，等于白补了 peer-first 那一族。
+                    stsSweepPassiveRounds = 0
                     Log.i(
                         TAG,
                         "第 $swept/${StsProofVariants.SWEEP} 套口径被手机拒（17）：本机配对记录保留、不作风废，" +
@@ -2749,6 +2776,9 @@ class WirelessController(
      * 只要 4 轮（约 12 秒）。被动等待期间手机不连上来就收不到 17，[StsVariantStore] 的套数推不动，
      * 再开一万次广播也是同一套口径原地空转；手机若愿意自连，3 秒内就上了。
      * 到点就本轮收口、恢复「17 后作废记录」并摆出二维码 + 连接码，把控制权交回车机主。
+     *
+     * 0.3.70：这个上限只数「手机没连上来」的空转轮 —— 收到 17 = 套数真推进了，计数在那边清零
+     * （见 [scheduleStsSweepReconnect] 的调用处）。否则 4 会先于 12 套到点，穷举永远只试得到头两套。
      */
     const val STS_SWEEP_PASSIVE_LIMIT = 4
 
