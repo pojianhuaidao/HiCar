@@ -1,5 +1,14 @@
 > 版本号说明：0.3.62 / 0.3.63 / 0.3.64 已由 12-20 的另一条工作线占用（`8407b7f`、`d3c1b89`、`3a91587`、`004adef`，未并入 `main`，`output/` 里也有同名旧 APK：`HiCar-0.3.62-release-8407b7f.apk`、`HiCar-0.3.63-release-3a91587.apk`）。本线接着 0.3.61 往下修，占 0.3.65，避免现场混包。
 
+## 0.3.72（报文 authId 改 32 字节二进制，证明原文 id 同形；修 17 分支误删记录）
+修复（本机下发的 authId 形态错）：手机侧 authId 一律 64 位十六进制文本，而交换阶段（0x0003 EXCHANGE）解析出来的是 32 字节二进制。0.3.71 及以前把 64 位十六进制按 64 字节 ASCII 原样塞进报文（`hex()` 之后 128 个字符），手机 hichain 按 32 字节二进制建索引查对端记录，于是 `AuthMetaGetPeerMetaNodeIdByPeerAuthId# not found by authId` / `get meta node info fail`，免码门禁永远不放行。新增 `hichain/AuthIdForms` 做形态换算：线上（协议/存储主键）一律换算成 32 字节二进制；长度不是 64、或含非十六进制字符的 authId 原样返回，不做猜测性转换。
+新增（形态开关）：`AuthCompatFlags.authIdWire` 默认 `true` 走二进制口径，`false` 保持 0.3.71 的 ASCII 文本口径；单测由 `core/auth/build.gradle.kts` 的 test 任务注入 `hicar.authIdWire=false`，C 参考实现向量逐字节不变。
+修复（证明原文与报文打架）：`StsProofVariants` 拼证明原文时 `id_peer` / `id_self` 改用与报文同形的 32 字节二进制，不再出现「报文一套形态、证明原文另一套形态」。
+修复（本地库两把键）：`KotlinAccessoryAuthenticator` 的二进制键与旧 ASCII 键分开读写，旧键保留读兜底——配对按 32 字节落库、回连按 64 字节查导致查不到的问题一并收掉。
+修复（17 拒绝分支运算符优先级）：`&&` 优先级高于 `||`，原写法等价于 `(drop && !keep && 删主键) || 删旧形态键`，只要旧形态键非空，哪怕 `dropStaleRecordOnReject=false` 也会去删记录，把「只标待重配」的语义打破。整体加括号，删旧形态键同样受开关约束。
+测试（补回被误删的单测）：`stalePairingRepairIsOffByDefault` 恢复，首轮 CI 52087757055 因该记录缺失失败，第二轮 52088451183 通过，Release `build-179-0.3.72`。
+上车口径：装本包直接点开始连接，看报文 `EXCHANGE` 里的 authId 是否为 32 字节、证明原文 id 是否同形；手机侧不再打 `not found by authId` 且不进 17、收到 STS-END 进投屏即成立。仍 17 则转 `key_alias` / `peerUserType` / `service_id` 方向。
+
 ## 0.3.71（12 套 STS 口径拆成 12 个固定口径测试包）
 
 0.3.70 把「17 后推进 + 被动重拨」修顺了，但一趟串跑 12 套仍然慢：被动轮数上限、17 冷却、记录作废、补配对入口，任何一环收口都会让这一趟提前结束，现场常常只验到一两套。这次按车主的要求改成**一包一套**：一个 APK 只钉死一套 STS 证明签名口径，装一个测一个，被 17 拒就是这一套的结论，不再推进、不再收口。
