@@ -44,6 +44,8 @@
  */
 package com.pojianhuaidao.hc.core.auth.hichain
 
+import com.pojianhuaidao.hc.core.auth.AuthCompatFlags
+
 object StsProofVariants {
 
     /**
@@ -158,7 +160,11 @@ object StsProofVariants {
      * 免得调用方编码过一次后再被二次解码。
      */
     fun encodeId(id: ByteArray, variant: Int): ByteArray {
-        if (!isBinaryId(variant)) return id
+        // 0.3.72：报文里的 authId 已统一按线上形态（二进制 32 字节）下发，证明里的 id 必须与之同形。
+        // 手机是拿「报文里那个 authId」去拼它自己的验证原文的，两边编码不一致，报文修对了也照样 17。
+        // 因此 [AuthCompatFlags.authIdWireBinary] 打开时，所有变体都按二进制拼 id，
+        // 变体只剩「拼接顺序 × 是否预哈希」两个维度在轮换（12 套里两两等价，不影响定位，只是多试一遍）。
+        if (!isBinaryId(variant) && !AuthCompatFlags.authIdWireBinary) return id
         if (id.size != ASCII_ID_LENGTH) return id
         val bytes = decodeHex(String(id, Charsets.US_ASCII).trim(), ASCII_ID_LENGTH / 2) ?: return id
         return bytes

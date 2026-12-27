@@ -20,6 +20,7 @@ package com.pojianhuaidao.hc.core.auth
 import com.pojianhuaidao.hc.core.auth.crypto.Ed25519Keys
 import com.pojianhuaidao.hc.core.auth.crypto.Modp
 import com.pojianhuaidao.hc.core.auth.crypto.X25519Keys
+import com.pojianhuaidao.hc.core.auth.hichain.AuthIdForms
 import com.pojianhuaidao.hc.core.auth.hichain.ExchangeMessage
 import com.pojianhuaidao.hc.core.auth.hichain.ExchangeServer
 import com.pojianhuaidao.hc.core.auth.hichain.HcFailure
@@ -71,9 +72,34 @@ class KotlinAccessoryAuthenticator(
 ) : AccessoryAuthenticator {
 
     private val serviceId = ServiceId.of(config.service)
-    /** 对端（手机）认证身份。 */
+    /**
+     * 对端（手机）认证身份，**报文字节（十六进制文本，64 字节 ASCII）**——与 C 参考实现逐字节一致，不能改。
+     */
     private val peerId = config.peerAuthId.toByteArray(Charsets.US_ASCII)
-    /** 0.3.43：手机 authId 原文（诊断行与成功会话材料里要跟上次比对，[peerId] 是同一串字节的 ASCII 形态）。 */
+    /**
+     * 0.3.72：对端 authId 的**本地库键（二进制 32 字节）**。
+     *
+     * 0.3.71 及以前全项目只有 [peerId] 一把键，但交换阶段 `HiChainParse.exchangeAuthInfo` 解析出来的
+     * `authId` 是**解码后的二进制**，`commitPairing` 就是拿它写库的（见 `ExchangeServer.respond` 返回的 `peer.authId`）。
+     * 于是同一台手机在库里有两把键：配对写 32 字节、免码门禁按 64 字节查——查不到，门禁永远不放行；
+     * 失败后 `removePeer` 也按 64 字节删，删不到真正那条记录。
+     *
+     * 报文侧仍用 [peerId]（C 口径），只在读写本地库时换成这一把键。
+     */
+    private val peerIdStore = AuthIdForms.toWire(config.peerAuthId)
+    /** 0.3.72：库键的旧形态兜底（0.3.71 及以前可能按 ASCII 写下的记录），与 [peerIdStore] 同形时为 null。 */
+    private val peerIdStoreLegacy: ByteArray? =
+        peerId.takeIf { !it.contentEquals(peerIdStore) }
+    /**
+     * 0.3.72：**报文侧**对端 authId。
+     *
+     * 真机口径（[AuthCompatFlags.authIdWireBinary]）取二进制 32 字节：手机 hichain 按 32 字节建 meta node 索引，
+     * 0.3.71 及以前下发的 128 个十六进制字符手机永远查不到（`not found by authId`）。
+     * 测试口径保持 64 字节 ASCII 文本，与 C 参考实现向量逐字节一致。
+     */
+    private val peerIdProtocol: ByteArray
+        get() = if (AuthCompatFlags.authIdWireBinary) peerIdStore else peerId
+    /** 0.3.43：手机 authId 原文（诊断行与成功会话材料里要跟上次比对）。 */
     private val peerAuthId: String = config.peerAuthId
     private val pin: ByteArray? = config.pin
     /** 0.3.31：STS 证明签名口径，见 [AccessoryAuthConfig.stsRawProof]。 */
@@ -87,6 +113,41 @@ class KotlinAccessoryAuthenticator(
      * 免码门禁查记录用的键）都必须用这一个值，否则手机按 0x8011 里的 authId 找不到对应公钥，又是一次 Peer(17)。
      */
     private val selfId: ByteArray get() = identity.authId
+    /**
+     * 0.3.72：**报文侧**本机 authId（0x8011 的 `peerAuthId`、PAKE/STS 里的 selfId）。
+     *
+     * 与 [peerIdProtocol] 同理：真机口径下发二进制 32 字节，手机按它建 meta node 索引；
+     * `hex()` 之后是 64 个字符，正好等于手机侧记录的 32 字节 authId。
+     * 本地 TrustStore 仍用 [selfId] 原文（十六进制文本）当键，两者不要混用。
+     */
+    private val selfIdProtocol: ByteArray
+        get() = if (AuthCompatFlags.authIdWireBinary) AuthIdForms.toWire(identity.authId) else selfId
+    /**
+     * 0.3.72：按「线上形态优先、旧形态兜底」读对端记录。
+     *
+     * 旧形态分支只为兼容 0.3.71 及以前按 ASCII 键记下的记录；主键统一走 [peerIdStore]。
+     */
+    private fun <T : Any> firstPeerHit(block: (ByteArray) -> T?): T? {
+        block(peerIdStore)?.let { return it }
+        val legacy = peerIdStoreLegacy ?: return null
+        return runCatching { block(legacy) }.getOrNull()
+    }
+
+    /** 0.3.72：待重配标记——两种键任一命中即算命中。 */
+    private fun reconnectPendingAny(): Boolean {
+        if (runCatching { trustStore.isReconnectPending(serviceId, peerIdStore) }.getOrDefault(false)) return true
+        val legacy = peerIdStoreLegacy ?: return false
+        return runCatching { trustStore.isReconnectPending(serviceId, legacy) }.getOrDefault(false)
+    }
+
+    /** 0.3.72：配对记录写入时间——两种键任一命中即可。 */
+    private fun pairingWrittenAtAny(): Long? =
+        firstPeerHit { key -> runCatching { trustStore.pairingWrittenAt(serviceId, key) }.getOrNull() }
+
+    /** 0.3.72：真机确认时间（免码门禁的唯一依据）——两种键任一命中即可。 */
+    private fun pairingVerifiedAtAny(): Long? =
+        firstPeerHit { key -> runCatching { trustStore.pairingVerifiedAt(serviceId, key) }.getOrNull() }
+
     /**
      * 0.3.26：本机身份是否本次会话新生（诊断用，见 [AuthFailure.Peer.selfIdentityNew]）。
      * 0.3.43 起身份永不因认证失败重建，所以只有「本机从没建过身份」这一次会是 true。
@@ -155,7 +216,8 @@ class KotlinAccessoryAuthenticator(
         // 1. 关掉免码门禁（[peerReconnectPending]，下面 verifiedPeer 那边已经不认这条记录），
         //    下次按未配对走完整配对，用户在手机上删掉旧记录再扫码即可重新配上；
         // 2. 让上层进失败冷却、等用户手动触发回连（见 WirelessController 的 0.3.43 冷却段）。
-        peerReconnectPending = trustStore.isReconnectPending(serviceId, peerId)
+        // 0.3.72：标记查询按「线上形态优先、旧形态兜底」，避免 0.3.71 按 ASCII 键记下的旧标记读不到。
+        peerReconnectPending = reconnectPendingAny()
         val ensured = trustStore.ensureLocalIdentity(
             serviceId = serviceId,
             selfAuthId = config.selfAuthId,
@@ -167,15 +229,16 @@ class KotlinAccessoryAuthenticator(
         identity = ensured.identity
         identityNew = ensured.created
         // 0.3.23 起免码回连要看配对时间戳。
-        val peerVerifiedAt = runCatching { trustStore.pairingVerifiedAt(serviceId, peerId) }.getOrNull()
-        val peerWrittenAt = runCatching { trustStore.pairingWrittenAt(serviceId, peerId) }.getOrNull()
+        // 0.3.72：门禁读的时间戳必须与 [commitPairing] 写库用的键同形（二进制），否则本机永远读不到自己写的记录。
+        val peerVerifiedAt = pairingVerifiedAtAny()
+        val peerWrittenAt = pairingWrittenAtAny()
         // 0.3.55：免码门禁回到「真机确认过才算已配对」（verifiedAt 非空），只写过库的不再放行。
         // 0.3.54 曾经放宽成「写过库就算」（or peerWrittenAt != null），0.3.54 真机日志证明这条放错了地方：
         // 12-18 第 2 次 PIN 配对写完库后热点一直没通、会话没跑完（手机侧长期公钥没落盘），
         // 第 5 次回连本机按「已配对」直接发 TRUSTED_RECONNECT，手机按 authId 验不过本机证明，回 0x8080/17，
         // 车机再弹配对码让用户输，输完还是失败——一个本机自以为是的「可信」把用户带进了死路。
         // 写库保留（诊断、备份都用得上），但只有跑完过完整会话、有真机确认时间的那条记录才允许免码。
-        val verifiedPeer = trustStore.findPeer(serviceId, peerId)
+        val verifiedPeer = firstPeerHit { key -> trustStore.findPeer(serviceId, key) }
             ?.takeIf { !peerReconnectPending && peerVerifiedAt != null }
         trustedPeer = verifiedPeer
         peerTrusted = verifiedPeer != null
@@ -186,6 +249,16 @@ class KotlinAccessoryAuthenticator(
                 "本机写过这台手机的配对记录，但没有真机确认时间（上次会话没跑完）：本次按未配对走输码，不冒充已配对"
             else -> null
         }
+        // 0.3.72：现场核对「本地服务身份 ↔ 报文下发形态」。
+        // 手机侧 hilog 出现 `generate_service_id Service type length is: 0` 时，要能一眼看出本机落盘的
+        // 服务身份（packageName/serviceType）与本次下发的 authId 到底是几字节，别再靠猜。
+        AuthDiagnostics.emit(
+            "0.3.72 服务身份：packageName=${config.service.packageName} " +
+                "serviceType=${config.service.serviceType}（${config.service.serviceType.length} 字符）" +
+                "，报文 authId 形态=${if (AuthCompatFlags.authIdWireBinary) "binary32" else "ascii64"}" +
+                "，本机 authId(${selfIdProtocol.size}B) 下发、对端 authId 原文 ${config.peerAuthId.length} 字符" +
+                " → 下发 ${peerIdProtocol.size}B",
+        )
     }
 
     @Throws(MalformedMessageException::class)
@@ -221,7 +294,7 @@ class KotlinAccessoryAuthenticator(
                 "0x8080 时本机进度：pake=${pake != null} sts=${sts != null} " +
                     "已发STS-START应答=${sts?.startResponseSent == true} " +
                     "sessionKey=${sessionKey?.size ?: -1}B peerTrusted=$peerTrusted " +
-                    "库内待重配标记(本次之前)=${runCatching { trustStore.isReconnectPending(serviceId, peerId) }.getOrDefault(false)} " +
+                    "库内待重配标记(本次之前)=${reconnectPendingAny()} " +
                     "本次待确认配对=${pendingPairing != null} 本次新生身份=$identityNew " +
                     "库内身份条数=${runCatching { trustStore.localIdentities(serviceId).size }.getOrDefault(-1)}",
             )
@@ -237,10 +310,10 @@ class KotlinAccessoryAuthenticator(
             finish()
             // 0.3.22：这里先把本机记录的状态取出来，随失败原因一起带给上层。顺序不能反——标完之后再读，
             // 读到的「待重配」分不清是本次标的还是上次留下的。取不到就当没有（诊断信息，不影响失败判定）。
-            val recordWrittenAt = runCatching { trustStore.pairingWrittenAt(serviceId, peerId) }.getOrNull()
-            var pending = runCatching { trustStore.isReconnectPending(serviceId, peerId) }.getOrDefault(false)
+            val recordWrittenAt = pairingWrittenAtAny()
+            var pending = reconnectPendingAny()
             // 0.3.23：拒绝点把真机确认时间与信任库记录数一并带出去，便于自证
-            val deniedVerifiedAt = runCatching { trustStore.pairingVerifiedAt(serviceId, peerId) }.getOrNull()
+            val deniedVerifiedAt = pairingVerifiedAtAny()
             val deniedRecords = runCatching { trustStore.peerRecordCount() }.getOrDefault(0)
             // 0.3.48：车机侧这条旧记录有没有当场作废成功，随失败原因带给上层（会话层据此决定要不要在同一连接上等手机改走输码）。
             var recordRemoved = false
@@ -266,7 +339,8 @@ class KotlinAccessoryAuthenticator(
                 // 作废了下一趟就变 NotTrusted，8 套签名口径永远走不到第 1 套。
                 recordRemoved = dropStaleRecordOnReject &&
                     !StsProofVariants.keepPairingRecordOnReject &&
-                    runCatching { trustStore.removePeer(serviceId, peerId) }.getOrDefault(false)
+                    runCatching { trustStore.removePeer(serviceId, peerIdStore) }.getOrDefault(false) ||
+                        (peerIdStoreLegacy?.let { runCatching { trustStore.removePeer(serviceId, it) }.getOrDefault(false) } == true)
                 if (recordRemoved) {
                     pending = false
                     AuthDiagnostics.emit(
@@ -290,7 +364,7 @@ class KotlinAccessoryAuthenticator(
                     )
                 } else {
                     pending = runCatching {
-                        trustStore.markReconnectPending(serviceId, peerId)
+                        trustStore.markReconnectPending(serviceId, peerIdStore)
                         true
                     }.getOrElse { false }
                     AuthDiagnostics.emit(
@@ -307,7 +381,7 @@ class KotlinAccessoryAuthenticator(
                 AccessoryAction.Failed(
                     AuthFailure.Peer(
                         errorCode = errorCode,
-                        peerId = String(peerId, Charsets.US_ASCII),
+                        peerId = peerAuthId,
                         recordWrittenAt = recordWrittenAt,
                         reconnectPending = pending,
                         verifiedAt = deniedVerifiedAt,
@@ -361,7 +435,7 @@ class KotlinAccessoryAuthenticator(
      * 免得下一次看日志的人误以为材料丢了。
      */
     private fun emitLastSessionMaterial() {
-        val last = runCatching { trustStore.findSessionMaterial(serviceId, peerId) }.getOrNull()
+        val last = firstPeerHit { key -> runCatching { trustStore.findSessionMaterial(serviceId, key) }.getOrNull() }
         if (last == null) {
             AuthDiagnostics.emit("上次成功会话：无记录（0.3.43 起认证成功才落材料，之前成功的趟没有）")
             return
@@ -403,7 +477,7 @@ class KotlinAccessoryAuthenticator(
                 peerAuthId = this.peerAuthId,
             )
         }.getOrNull() ?: return
-        runCatching { trustStore.recordSessionMaterial(serviceId, peerId, material) }
+        runCatching { trustStore.recordSessionMaterial(serviceId, peerIdStore, material) }
             .onFailure { AuthDiagnostics.emit("成功会话材料没写进去：${it.javaClass.simpleName}") }
             .onSuccess { AuthDiagnostics.emit("成功会话材料已固化：$mode ${raw.size}B 指纹=${material.keyFingerprint}") }
     }
@@ -551,7 +625,7 @@ class KotlinAccessoryAuthenticator(
             Modular.PAKE -> if (nav.isRequest) {
                 if (pake == null) {
                     if (sts != null) throw HcFailure(HcError.REPEATED_REFERENCE)
-                    pake = PakeServer(pin ?: ByteArray(0), SESSION_KEY_LENGTH, selfId, random)
+                    pake = PakeServer(pin ?: ByteArray(0), SESSION_KEY_LENGTH, selfIdProtocol, random)
                 }
             } else if (!pakeClientBuilt) {
                 if (sts != null) throw HcFailure(HcError.REPEATED_REFERENCE)
@@ -560,7 +634,7 @@ class KotlinAccessoryAuthenticator(
             Modular.STS -> if (nav.isRequest) {
                 if (sts == null) {
                     if (pake != null || pakeClientBuilt) throw HcFailure(HcError.REPEATED_REFERENCE)
-                    sts = StsServer(selfId, peerId, SESSION_KEY_LENGTH, identity, random, stsRawProof) {
+                    sts = StsServer(selfIdProtocol, peerIdProtocol, SESSION_KEY_LENGTH, identity, random, stsRawProof) {
                         // 待重配的也拿记录里的公钥去验：车机不抢先判「未信任」，让手机侧自己把这次免码拒掉。
                         trustedPeer?.publicKey
                     }
@@ -592,7 +666,7 @@ class KotlinAccessoryAuthenticator(
                 // 耐久性确认改由“会话跑进数据通道”时的 noteFullyConnected 来写 verifiedAt。
                 pairingNote = (pairingNote ?: "本次配对已写库") + "；STS 流程结束（真机确认待数据通道建立）"
             // 顺手记一下这台手机的最后连接时间（失败不影响认证）。
-            runCatching { trustStore.noteConnected(serviceId, peerId) }
+            runCatching { trustStore.noteConnected(serviceId, peerIdStore) }
         }
         }
         is Parsed.Response -> when (parsed.code) {
@@ -712,8 +786,8 @@ class KotlinAccessoryAuthenticator(
     override fun noteFullyConnected() {
         // 0.3.23：耐久性确认改用真实成功信号；0.3.24 起往后挪到首帧视频（[noteFirstVideoFrame]）。
         pairingNote = (pairingNote ?: "本次配对已写库") + "；数据通道已建立（真机确认待首帧视频）"
-        runCatching { trustStore.clearReconnectPending(serviceId, peerId) }
-        runCatching { trustStore.noteConnected(serviceId, peerId) }
+        runCatching { trustStore.clearReconnectPending(serviceId, peerIdStore) }
+        runCatching { trustStore.noteConnected(serviceId, peerIdStore) }
     }
 
     /**
@@ -728,14 +802,14 @@ class KotlinAccessoryAuthenticator(
         if (firstFrameConfirmed) return null
         firstFrameConfirmed = true
         val now = System.currentTimeMillis()
-        val marked = runCatching { trustStore.markPairingVerified(serviceId, peerId, now) }
+        val marked = runCatching { trustStore.markPairingVerified(serviceId, peerIdStore, now) }
         // 成功/失败分开写清楚：写成功才带 verifiedAt=epoch（上层另有一条单独的 diag 日志，行首就是这句）。
         pairingNote = (pairingNote ?: "本次配对已写库") + "；首帧视频已建立，真机确认时间写入" +
             if (marked.isSuccess) "成功（verifiedAt=$now）" else "失败（信任库没落盘，下次仍按未确认处理）"
-        runCatching { trustStore.noteConnected(serviceId, peerId) }
+        runCatching { trustStore.noteConnected(serviceId, peerIdStore) }
         // 0.3.43：上次成功会话再补一笔「真的投上屏了」。分清「认证成功但没投屏」与「连屏也通了」，
         // 下一次 17 时就能判断手机是不是根本没过免码门禁，而不是本机材料的问题。
-        runCatching { trustStore.noteSessionFirstFrame(serviceId, peerId, now) }
+        runCatching { trustStore.noteSessionFirstFrame(serviceId, peerIdStore, now) }
         return if (marked.isSuccess) now else null
     }
 
