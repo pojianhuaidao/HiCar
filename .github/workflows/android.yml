@@ -318,3 +318,122 @@ jobs:
           echo "::error::安装包里没有连接参数，装上也连不上车机。请到 Settings → Secrets and variables → Actions"
           echo "::error::添加 secret：名称 HICAR_IDENTITY_JSON，值为 hicar-identity.json 的完整内容，然后重跑本 workflow。"
           exit 1
+
+  # 0.3.71：一次出 12 个固定口径测试包（一套 STS 证明签名口径一个包）。
+  # 现场 12 套靠车机自己穷举太慢：被动等手机连上来、4 轮被动上限、17 冷却、记录作废这些收尾条件
+  # 一叠加，一轮常常只试到一两套就被收口。改成「一套口径一个包」，装一个测一个，17 当场就是结论。
+  # 只在手动触发时跑，不动 push 的正式构建；12 个包与线上正式包同签名、同 versionCode（371），可互相覆盖安装。
+  sts-variants:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      HICAR_IDENTITY_JSON: ${{ secrets.HICAR_IDENTITY_JSON }}
+      HICAR_DEVICE_NAME: ${{ secrets.HICAR_DEVICE_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 拒绝提交凭据（见 SECURITY.md）
+        run: python3 tools/check_public_tree.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: 恢复正式签名密钥（测试包必须与线上同签名才能覆盖安装）
+        env:
+          HICAR_KEYSTORE_BASE64: ${{ secrets.HICAR_KEYSTORE_BASE64 }}
+          HICAR_STORE_PASSWORD: ${{ secrets.HICAR_STORE_PASSWORD }}
+          HICAR_KEY_ALIAS: ${{ secrets.HICAR_KEY_ALIAS }}
+          HICAR_KEY_PASSWORD: ${{ secrets.HICAR_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HICAR_KEYSTORE_BASE64}" ]; then
+            echo "::error::没有配置 secret HICAR_KEYSTORE_BASE64，测试包用别的签名就覆盖不了车上已装的正式包"
+            exit 1
+          fi
+          dir="${RUNNER_TEMP}/hicar-release-sign"
+          mkdir -p "$dir"
+          ks="${dir}/hicar-release.jks"
+          printf '%s' "${HICAR_KEYSTORE_BASE64}" | tr -d '\r\n\t ' | base64 -d > "${ks}"
+          chmod 600 "${ks}"
+          props="${dir}/release-signing.properties"
+          {
+            printf 'storeFile=%s\n' "${ks}"
+            printf 'storePassword=%s\n' "${HICAR_STORE_PASSWORD}"
+            printf 'keyAlias=%s\n' "${HICAR_KEY_ALIAS}"
+            printf 'keyPassword=%s\n' "${HICAR_KEY_PASSWORD}"
+          } > "${props}"
+          chmod 600 "${props}"
+          echo "HICAR_SIGNING=${props}" >> "$GITHUB_ENV"
+      - name: 注入连接参数 hicar-identity.json
+        run: |
+          set -euo pipefail
+          if [ -z "${HICAR_IDENTITY_JSON}" ]; then
+            echo "::error::没有配置 secret HICAR_IDENTITY_JSON，测试包不带连接参数等于白装"
+            exit 1
+          fi
+          dir="${RUNNER_TEMP}/hicar-identity"
+          mkdir -p "$dir"
+          printf '%s\n' "${HICAR_IDENTITY_JSON}" > "$dir/hicar-identity.json"
+          chmod 600 "$dir/hicar-identity.json"
+          echo "HICAR_IDENTITY_DIR=${dir}" >> "$GITHUB_ENV"
+      - name: 构建 12 个固定口径测试包
+        run: ./gradlew --console=plain assembleRelease -PstsVariants=true
+      - name: 整理测试包并逐个校验签名
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for v in 0 1 2 3 8 9 4 5 6 7 12 13; do
+            apk="app/build/outputs/apk/v${v}/release/app-v${v}-release.apk"
+            test -f "$apk" || { echo "::error::没有找到 $apk"; exit 1; }
+            python3 tools/check_signing.py "$apk" --variant release
+            cp "$apk" "dist/HiCar-0.3.71-STS-v${v}.apk"
+            echo "口径 v${v}：$(stat -c%s "$apk") 字节，sha256 $(sha256sum "$apk" | cut -d' ' -f1)"
+          done
+          {
+            echo "# 固定口径测试包（一套口径一个包）"
+            echo
+            echo "版本 0.3.71，提交 $(git rev-parse HEAD)，构建 ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            echo "每个包只钉死一套 STS 证明签名口径：被手机 17 拒也不推进、不作废配对记录，"
+            echo "所以换一个包仍是免码回连，直接在车上连一次就能得到这一套的结论。"
+            echo
+            for v in 0 1 2 3 8 9 4 5 6 7 12 13; do
+              echo "- v${v}: HiCar-0.3.71-STS-v${v}.apk"
+            done
+          } > dist/README.md
+          ls -l dist
+      - name: 上传测试包
+        uses: actions/upload-artifact@v4
+        with:
+          name: hicar-sts-variants-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+      - name: 发布测试包 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: sts-variants-${{ github.run_number }}
+          name: HiCar 固定口径测试包 · 构建 ${{ github.run_number }}
+          prerelease: true
+          body: |
+            12 个包，一套 STS 证明签名口径一个（顺序 0,1,2,3,8,9,4,5,6,7,12,13）。
+
+            - 版本：0.3.71（versionCode 与正式包同为 371，可互相覆盖安装）
+            - 提交：${{ github.sha }}
+            - 构建：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            - 用法：装一个 → 车上点开始连接 → 手机免码回连 → 被 17 拒就是这个包的口径不成立，换下一个包
+          files: |
+            dist/*.apk
+            dist/README.md
+          fail_on_unmatched_files: true
+      - name: 只保留最近 3 个测试包 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          old_tags="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("sts-variants-"))] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' || true)"
+          for tag in ${old_tags}; do
+            echo "删除旧测试包 Release：${tag}"
+            gh release delete "${tag}" --repo "${GITHUB_REPOSITORY}" --yes --cleanup-tag || true
+          done

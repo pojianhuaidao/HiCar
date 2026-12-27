@@ -13,6 +13,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.pojianhuaidao.hc.BuildConfig
 import com.pojianhuaidao.hc.IdentityLoader
 import com.pojianhuaidao.hc.core.auth.hichain.StsProofVariants
 import com.pojianhuaidao.hc.HiCarApp
@@ -150,8 +151,18 @@ class WirelessController(
     private val app: Context = context.applicationContext ?: context
 
     init {
+        // 0.3.71：固定口径测试包把包自己的口径钉进来（BuildConfig.STS_VARIANT，-1 = 不固定）。
+        // 必须赶在 [StsVariantStore.restore] 之前设，否则车上存量的变体号会先把 [StsProofVariants.current] 写歪。
+        StsProofVariants.forced = BuildConfig.STS_VARIANT
         // 0.3.61：把上次用的 STS 证明签名口径读回来（手机 17 拒一次换一格，见 [StsVariantStore]）。
         StsVariantStore.restore(app)
+        if (StsProofVariants.isFixed) {
+            Log.i(
+                TAG,
+                "固定口径测试包：本包只用 ${StsProofVariants.describe(StsProofVariants.current)}，" +
+                    "被 17 拒不推进、不作废配对记录（版本 ${BuildConfig.VERSION_NAME}）",
+            )
+        }
     }
 
     /** 「连接时暂停车机 WiFi 扫描」；单元测试里没有应用对象时为 null。 */
@@ -2277,6 +2288,23 @@ class WirelessController(
             // 12-23 07:32 现场日志证明原来的「17 就作废记录 + 等车主手点开始连接」走不通：
             // 记录作废成 0 台后，下一趟手机还按旧记录免码回连、本机却判 NotTrusted 直接收尾，
             // 8 套口径永远停在第一套，还得每换一套都人工重新 PIN 配对一次。
+            // 0.3.71：固定口径测试包（一套口径一个包）。本包只负责验证包自己钉死的那一套，
+            // 17 回来就是这一套的结论：口径不推进、配对记录保留、不开补配对入口、不进冷却、
+            // 不自动重拨——车主装下一个包直接接着测下一套，不用等车机自己一趟趟穷举。
+            if (reason.failure.isPeerProofRejected && StsProofVariants.isFixed) {
+                pairingRejectedAt = 0L
+                pairingRejectStreak = 0
+                stsSweepPassiveRounds = 0
+                val variant = StsProofVariants.current
+                Log.i(
+                    TAG,
+                    "固定口径测试包：${StsProofVariants.describe(variant)} 被手机拒（17）——" +
+                        "本包结论＝这一套口径不成立。口径不推进、本机配对记录保留（下一包仍是免码回连），" +
+                        "请在车机上装下一个测试包继续测",
+                )
+                refreshIdleStatus("口径 $variant 被拒（17）：换下一个测试包")
+                return
+            }
             if (reason.failure.isPeerProofRejected) {
                 val swept = StsVariantStore.noteSweepReject(app)
                 val nextVariant = StsVariantStore.advance(app)

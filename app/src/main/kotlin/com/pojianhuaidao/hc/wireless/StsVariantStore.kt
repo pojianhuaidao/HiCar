@@ -28,8 +28,17 @@ internal object StsVariantStore {
     /** 这一轮已经试掉几套（跨进程重启累计，落盘）。 */
     private const val KEY_SWEEP_REJECTS = "sweep_rejects"
 
-    /** 读回上次用的变体；没存过或存了个越界值就回到 0（0.3.60 现场口径）。 */
+    /**
+     * 读回上次用的变体；没存过或存了个越界值就回到 0（0.3.60 现场口径）。
+     *
+     * 0.3.71：固定口径测试包（[StsProofVariants.isFixed]）不读也不写盘——变体号由包自己钉死，
+     * 装哪个包就是哪一套，避免车机里上一轮的存量值把测试口径顶掉。
+     */
     fun restore(context: Context) {
+        if (StsProofVariants.isFixed) {
+            syncKeepRecord(context)
+            return
+        }
         val saved = prefs(context).getInt(KEY_VARIANT, 0)
         val variant = if (StsProofVariants.isKnown(saved)) saved else 0
         StsProofVariants.current = variant
@@ -37,8 +46,9 @@ internal object StsVariantStore {
         syncKeepRecord(context)
     }
 
-    /** 推进到下一套口径并写盘，返回新变体号。 */
+    /** 推进到下一套口径并写盘，返回新变体号。固定口径时不推进，永远返回钉死的那一套。 */
     fun advance(context: Context): Int {
+        if (StsProofVariants.isFixed) return StsProofVariants.current
         val next = StsProofVariants.next(StsProofVariants.current)
         StsProofVariants.current = next
         prefs(context).edit().putInt(KEY_VARIANT, next).apply()
@@ -106,7 +116,10 @@ internal object StsVariantStore {
      * 等控制器收尾分支再设已经晚了一趟。
      */
     fun syncKeepRecord(context: Context) {
-        StsProofVariants.keepPairingRecordOnReject = !sweepDone(context)
+        // 0.3.71：固定口径测试包恒保住记录。车主一趟趟换包，若每个包都把记录作废一次，
+        // 12 套就得重新 PIN 配对 12 次；保住记录时每套都是 TRUSTED_RECONNECT 免码回连，
+        // 17 当场就是这一套的结论，换下一个包接着测即可。
+        StsProofVariants.keepPairingRecordOnReject = StsProofVariants.isFixed || !sweepDone(context)
     }
 
     private fun prefs(context: Context) =

@@ -58,8 +58,11 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         // versionCode = 主版本 × 10000 + 次版本 × 100 + 补丁号。
-        versionCode = 370
-        versionName = "0.3.70"
+        versionCode = 371
+        versionName = "0.3.71"
+        // 0.3.71：STS 证明签名口径。正式包 -1 = 不固定（车上自己按 12 套穷举）；
+        // 固定口径测试包的 flavor 会把它覆盖成具体某一套（见文件末尾 stsVariants 段）。
+        buildConfigField("int", "STS_VARIANT", "-1")
     }
 
     sourceSets {
@@ -123,6 +126,23 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    // 0.3.71：固定口径测试包。传 -PstsVariants=true 才生成 12 个 flavor，每个 flavor 只钉一套
+    // STS 证明签名口径（顺序同 StsProofVariants.ORDER），装上就是那一套、被 17 拒也不推进。
+    // 不传参数时一个 flavor 都没有：正式构建的任务名、输出路径、versionCode/versionName 全不变。
+    // versionCode 故意不覆盖——12 个测试包与正式包同为 371，可互相覆盖安装，也不用为了回退先卸载。
+    if (providers.gradleProperty("stsVariants").orNull?.toBoolean() == true) {
+        flavorDimensions += "sts"
+        productFlavors {
+            listOf(0, 1, 2, 3, 8, 9, 4, 5, 6, 7, 12, 13).forEach { variant ->
+                create("v$variant") {
+                    dimension = "sts"
+                    versionNameSuffix = "-v$variant"
+                    buildConfigField("int", "STS_VARIANT", variant.toString())
+                }
+            }
+        }
     }
 
     packaging {

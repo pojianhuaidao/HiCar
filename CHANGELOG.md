@@ -1,5 +1,17 @@
 > 版本号说明：0.3.62 / 0.3.63 / 0.3.64 已由 12-20 的另一条工作线占用（`8407b7f`、`d3c1b89`、`3a91587`、`004adef`，未并入 `main`，`output/` 里也有同名旧 APK：`HiCar-0.3.62-release-8407b7f.apk`、`HiCar-0.3.63-release-3a91587.apk`）。本线接着 0.3.61 往下修，占 0.3.65，避免现场混包。
 
+## 0.3.71（12 套 STS 口径拆成 12 个固定口径测试包）
+
+0.3.70 把「17 后推进 + 被动重拨」修顺了，但一趟串跑 12 套仍然慢：被动轮数上限、17 冷却、记录作废、补配对入口，任何一环收口都会让这一趟提前结束，现场常常只验到一两套。这次按车主的要求改成**一包一套**：一个 APK 只钉死一套 STS 证明签名口径，装一个测一个，被 17 拒就是这一套的结论，不再推进、不再收口。
+
+- 新增（固定口径旁路）：`StsProofVariants` 加 `forced`（默认 -1）与 `isFixed`，`current` 改成带 getter 的属性——`forced >= 0` 时读到的永远是那一套。`StsVariantStore.restore` 此时不读不写盘（车上存量变体号顶不掉测试包），`advance` 不推进，`syncKeepRecord` 让 `keepPairingRecordOnReject` 恒为真，换包不重新 PIN 配对。
+- 新增（17 分支结论化）：`WirelessController` 在固定口径下不进穷举分支——不开补配对入口、不进 `Peer(17)` 冷却、不重拨，只打「本包结论＝这一套口径不成立，请装下一个测试包」并在首页提示口径编号。
+- 新增（构建侧 flavor）：`app/build.gradle.kts` 默认 `buildConfigField("int","STS_VARIANT","-1")`；传 `-PstsVariants=true` 才按 `StsProofVariants.ORDER` 生成 12 个 flavor（`v0/v1/v2/v3/v8/v9/v4/v5/v6/v7/v12/v13`），各自覆盖 `STS_VARIANT` 与 `versionNameSuffix`。不传参数时无 flavor，正式构建的任务名、输出路径、版本号全不变。
+- 新增（CI 旁路 job）：`.github/workflows/android.yml` 加 `sts-variants` job，仅 `workflow_dispatch` 触发，`./gradlew assembleRelease -PstsVariants=true` 一次出 12 个包，逐个 `check_signing.py` 校验正式签名后上传 artifact，并发布 `sts-variants-<run>` 预发布 Release（不打 `make_latest`，不动正式 latest）。
+- 测试包不覆盖 `versionCode`：12 个包与同一提交的正式包同为 371，可互相覆盖安装，装错不用先卸载；靠 `versionName`（`0.3.71-v8`）与首页版本行区分。
+
+上车口径：装 `v0` → 车上点开始连接 → 手机免码回连 → 17 就换下一个包，全程不需要删手机记录、不需要重新扫码。某一套跑通会打「STS 证明签名口径 `#N(...)` 被手机认可」。12 个包全 17 则说明 17 不在签名原文口径上，下一层转 `key_alias` / `peerUserType` / `service_id` / 手机侧 hilog。详见 `docs/0.3.71-20261227.md`。
+
 ## 0.3.70（收尾不再白撞车机热点；12 套口径不再被 4 轮上限截断）
 
 12-27 13:25 诊断日志（`hicar-diagnostics-20261227-132520.txt`，0.3.69 现场，1377 行）先排掉一个误判：投屏链路本身正常——13:24:48 PIN 配对成功 → 13:24:53 建直连组 `DIRECT-S2-HiCar` / 5745MHz → 13:24:57 手机连上 192.168.49.2 → 13:25:00 `VideoStarted(2400x896@60)`，解码器 `c2.unisoc.avc.decoder`、丢帧 0。13:25:07 手机发来 `{"isUserDisconnect":0}`、13:25:08 `Ended(投屏结束（PEER_TEARDOWN）)` 是车主在手机上主动结束投屏，不是故障，不作追查线索。真正该修的是下面两处。

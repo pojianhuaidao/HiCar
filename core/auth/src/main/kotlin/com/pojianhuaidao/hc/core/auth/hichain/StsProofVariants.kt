@@ -98,11 +98,32 @@ object StsProofVariants {
     val SWEEP: Int = ORDER.size
 
     /**
+     * 0.3.71：固定口径（测试包用）。>= 0 时本机只用这一套口径，[current] 永远返回它、
+     * 被手机 17 拒了也不推进，并且恒定保住本机配对记录（见 [keepPairingRecordOnReject]）。
+     *
+     * 为什么要有它：12 套口径靠车机自己一趟趟穷举，现场每趟都要等手机自己连上来，
+     * 4 轮被动上限、17 冷却、记录作废这些收尾条件一叠加，常常一轮只试到一两套就被收口，
+     * 车主守着车机测半小时还测不完。改成「一套口径一个包」后，车主装一个测一个，
+     * 每个包只负责一套，17 当场就是结论，不用等自动推进。
+     *
+     * 由 app 层在启动时从 BuildConfig.STS_VARIANT 注入（-1 = 不固定，走穷举）。
+     */
+    @Volatile
+    var forced: Int = -1
+
+    /** 是否固定口径测试包。 */
+    val isFixed: Boolean get() = forced >= 0
+
+    /**
      * 当前使用的变体序号。由 app 层在读配置时写入、在手机拒绝后推进。
      * 允许任意线程读写：写只发生在一次连接收尾，读只在签名前。
+     *
+     * 固定口径时（[isFixed]）读到的永远是 [forced]，写进来的值不影响它——
+     * 这样 [com.pojianhuaidao.hc.wireless.StsVariantStore] 的读写盘逻辑不必为测试包分叉。
      */
     @Volatile
     var current: Int = 0
+        get() = if (forced >= 0) forced else field
 
     /**
      * 0.3.65：口径穷举期间为 true —— 手机以 17 拒掉本机证明时，认证层**不删**本机侧配对记录（只标待重配）。
