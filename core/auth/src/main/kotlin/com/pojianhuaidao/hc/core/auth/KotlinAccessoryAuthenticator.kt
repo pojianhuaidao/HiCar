@@ -337,10 +337,17 @@ class KotlinAccessoryAuthenticator(
                 // 上面已经取过 recordWrittenAt / deniedVerifiedAt / deniedRecords，删除不影响拒绝点诊断。
                 // 0.3.65：口径穷举期间不作废（见 [StsProofVariants.keepPairingRecordOnReject]）——
                 // 作废了下一趟就变 NotTrusted，8 套签名口径永远走不到第 1 套。
+                // 0.3.72：这里必须整体加括号。`&&` 优先级高于 `||`，原写法等价于
+                // `(drop && !keep && 删主键) || 删旧形态键`——只要旧形态键非空，
+                // 哪怕 dropStaleRecordOnReject=false 也会去删记录，把「只标待重配」的既有语义打破。
                 recordRemoved = dropStaleRecordOnReject &&
                     !StsProofVariants.keepPairingRecordOnReject &&
-                    runCatching { trustStore.removePeer(serviceId, peerIdStore) }.getOrDefault(false) ||
-                        (peerIdStoreLegacy?.let { runCatching { trustStore.removePeer(serviceId, it) }.getOrDefault(false) } == true)
+                    (
+                        runCatching { trustStore.removePeer(serviceId, peerIdStore) }.getOrDefault(false) ||
+                            (peerIdStoreLegacy?.let {
+                                runCatching { trustStore.removePeer(serviceId, it) }.getOrDefault(false)
+                            } == true)
+                        )
                 if (recordRemoved) {
                     pending = false
                     AuthDiagnostics.emit(
