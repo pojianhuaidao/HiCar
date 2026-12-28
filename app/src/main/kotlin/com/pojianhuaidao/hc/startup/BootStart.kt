@@ -16,12 +16,10 @@ import com.pojianhuaidao.hc.connection.UsbAutoConnect
 import com.pojianhuaidao.hc.platform.log.Log
 import com.pojianhuaidao.hc.platform.usb.PhoneUsbMode
 import com.pojianhuaidao.hc.platform.usb.UsbDescriber
-import com.pojianhuaidao.hc.settings.WirelessPreferences
-import com.pojianhuaidao.hc.wireless.WirelessPermissions
 
 /**
  * 设置「开机自动打开 HiCar」（默认关）的安卓接线。开关的状态就是开机广播接收器的启用状态，不另存：
- * 关着时接收器停用，开机时系统根本不会为它拉起进程。它下面的「开机静默连接」（默认关）另存一个值（[isSilent]），
+ * 关着时接收器停用，开机时系统根本不会为它拉起进程。它下面的「开机静默连接」（默认开）另存一个值（[isSilent]），
  * 只在开机自动打开开着时起作用（[silentEffective]），接线见 SilentConnect.kt。
  *
  * 开着时能不能真打开，还要过车机系统的两道门（设置页给出说明和跳转）：
@@ -31,19 +29,20 @@ import com.pojianhuaidao.hc.wireless.WirelessPermissions
  */
 internal object BootStart {
 
+    /** 默认开：清单里接收器就是启用的，只有用户亲手关过（显式 DISABLED）才算关。 */
     fun isEnabled(context: Context): Boolean = try {
-        context.packageManager.getComponentEnabledSetting(receiver(context)) ==
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        context.packageManager.getComponentEnabledSetting(receiver(context)) !=
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
     } catch (e: RuntimeException) {
         false
     }
 
-    /** 关 = 回到清单里的默认（停用）。立即生效。 */
+    /** 关 = 显式停用接收器（开机不再拉起本应用）。立即生效。 */
     fun setEnabled(context: Context, enabled: Boolean) {
         val state = if (enabled) {
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED
         } else {
-            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
         }
         try {
             context.packageManager.setComponentEnabledSetting(receiver(context), state, PackageManager.DONT_KILL_APP)
@@ -68,14 +67,11 @@ internal object BootStart {
             .setAction(BootStartPolicy.ACTION_SHOW_PROJECTION)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    /**
-     * 「开机静默连接」这项功能放不放出来。还没在车上验证过，暂时收起：设置页不显示，以前打开过的也按关处理
-     * （存的值不动，以后放出来时照旧）。
-     */
-    const val SILENT_AVAILABLE = false
+    /** 「开机静默连接」放出来：本应用只做 USB 有线，开机后在后台等插线、不碰车机无线，就是主线用法。 */
+    const val SILENT_AVAILABLE = true
 
-    /** 设置「开机静默连接」（默认关，与开机自动打开分开存）。功能收起时一律为关（见 [SILENT_AVAILABLE]）。 */
-    fun isSilent(context: Context): Boolean = SILENT_AVAILABLE && prefs(context).getBoolean(KEY_SILENT, false)
+    /** 设置「开机静默连接」（默认开，与开机自动打开分开存）。 */
+    fun isSilent(context: Context): Boolean = SILENT_AVAILABLE && prefs(context).getBoolean(KEY_SILENT, true)
 
     fun setSilent(context: Context, silent: Boolean) {
         prefs(context).edit { putBoolean(KEY_SILENT, silent) }
@@ -85,27 +81,11 @@ internal object BootStart {
     /** 开机静默连接真的起作用：开机自动打开也开着（开机广播接收器启用着）。 */
     fun silentEffective(context: Context): Boolean = isSilent(context) && isEnabled(context)
 
-    /** 无线等回连要的运行时权限都有（开始无线连接必须的，加上发 BLE 广播的）。 */
-    fun wirelessPermissionsGranted(context: Context): Boolean {
-        val sdk = Build.VERSION.SDK_INT
-        val granted = { permission: String ->
-            ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
-        }
-        return WirelessPermissions.missing(sdk, granted).isEmpty() && WirelessPermissions.advertise(sdk).all(granted)
-    }
-
     /** 开机打开界面以后要不要进入等插线，见 [BootStartPolicy.waitForCable]。 */
     fun waitForCable(context: Context): Boolean = BootStartPolicy.waitForCable(
         phonePlugged = phonePlugged(context),
         usbAutoConnect = UsbAutoConnect.isEnabled(context),
-        wirelessWanted = wirelessWanted(context),
     )
-
-    /** 开机后无线要不要自动连手机（只看设置）。 */
-    fun wirelessWanted(context: Context): Boolean {
-        val wireless = WirelessPreferences(context)
-        return BootStartPolicy.wirelessWanted(wireless.wiredOnly, wireless.connectOnBluetooth)
-    }
 
     /** 车机上插着能走有线的华为 / 荣耀手机（普通状态，或开着 USB 调试、等用户关掉）。 */
     fun phonePlugged(context: Context): Boolean {

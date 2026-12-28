@@ -486,9 +486,6 @@ private fun AppRoot(
     var autoShownAttempt by remember { mutableIntStateOf(0) }
     var autoShownWireless by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
-    // 首页右侧的「关闭有线」：值存在无线偏好里，关闭后不再检测有线、只用无线。
-    val homePrefs = remember(context) { WirelessPreferences(context) }
-    var wiredOff by remember { mutableStateOf(homePrefs.wiredOff) }
     // 进设置页时「下次连接才生效」各项的值；回首页时对比，正在进行的连接用不上的改动弹框提醒。
     var settingsOnEntry by remember { mutableStateOf<Map<PendingSetting, String>?>(null) }
     var reconnectReminder by remember { mutableStateOf<List<PendingSetting>>(emptyList()) }
@@ -571,23 +568,6 @@ private fun AppRoot(
             },
             onOpenSettings = openSettings,
             onExit = onExit,
-            wiredOff = wiredOff,
-            onWiredOffChange = { off ->
-                homePrefs.wiredOff = off
-                wiredOff = off
-                if (off) {
-                    // 关闭有线：有线会话停掉，立刻回到无线扫码（没在扫码就开一次）。
-                    Log.i("HiCar-App", "关闭有线：停有线，只用无线")
-                    controller.stop()
-                    if (wireless.state.value.phase == WirelessPhase.IDLE) wirelessStart.start()
-                } else {
-                    // 重新打开有线：手机正插着、手机也没连着无线时，和用户点「连接」一样开始连。
-                    Log.i("HiCar-App", "重新检测有线")
-                    if (controller.state.value.phase == Phase.IDLE && !wireless.phoneOnWireless && actions.phonePlugged()) {
-                        actions.onStart()
-                    }
-                }
-            },
         )
         Screen.SETTINGS -> {
             val screenSpec = remember { com.pojianhuaidao.hc.connection.DisplayArea.screenFor(context, settings.fullScreen) }

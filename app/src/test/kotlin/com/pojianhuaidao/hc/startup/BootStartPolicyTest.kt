@@ -38,20 +38,12 @@ class BootStartPolicyTest {
 
     @Test
     fun bootWaitsForTheCableUnlessPluggingStartsWiredByItself() {
-        fun wait(plugged: Boolean, usbAuto: Boolean, wireless: Boolean) =
-            BootStartPolicy.waitForCable(phonePlugged = plugged, usbAutoConnect = usbAuto, wirelessWanted = wireless)
-        assertTrue(wait(plugged = true, usbAuto = true, wireless = true), "插着手机：等插线")
-        assertTrue(wait(plugged = false, usbAuto = true, wireless = false), "不做无线：等插线")
-        assertFalse(wait(plugged = false, usbAuto = true, wireless = true), "插线时系统会拉起本应用：不用等")
-        // 没开「插线时不再弹窗」就等插线；手机蓝牙连上时无线会请有线让出，所以和无线不冲突。
-        assertTrue(wait(plugged = false, usbAuto = false, wireless = true))
-    }
-
-    @Test
-    fun wirelessIsWantedOnlyWhenAutoConnectIsOnAndNotWiredOnly() {
-        assertTrue(BootStartPolicy.wirelessWanted(wiredOnly = false, connectOnBluetooth = true))
-        assertFalse(BootStartPolicy.wirelessWanted(wiredOnly = false, connectOnBluetooth = false))
-        assertFalse(BootStartPolicy.wirelessWanted(wiredOnly = true, connectOnBluetooth = true), "只用数据线连接")
+        fun wait(plugged: Boolean, usbAuto: Boolean) =
+            BootStartPolicy.waitForCable(phonePlugged = plugged, usbAutoConnect = usbAuto)
+        assertTrue(wait(plugged = true, usbAuto = true), "插着手机：等插线")
+        assertTrue(wait(plugged = true, usbAuto = false), "插着手机：等插线")
+        assertFalse(wait(plugged = false, usbAuto = true), "插线时系统会拉起本应用：不用等")
+        assertTrue(wait(plugged = false, usbAuto = false), "没开「插线时不再弹窗」：开机就等插线")
     }
 
     @Test

@@ -24,19 +24,17 @@ import androidx.core.content.ContextCompat
 import com.pojianhuaidao.hc.R
 import com.pojianhuaidao.hc.connection.UsbAutoConnect
 import com.pojianhuaidao.hc.platform.net.VpnConsent
-import com.pojianhuaidao.hc.settings.WirelessPreferences
 import com.pojianhuaidao.hc.startup.BootOutcome
 import com.pojianhuaidao.hc.startup.BootRecord
 import com.pojianhuaidao.hc.startup.BootStart
 import com.pojianhuaidao.hc.startup.BootStartPolicy
-import com.pojianhuaidao.hc.wireless.WirelessNetworkPlan
 import java.text.DateFormat
 import java.util.Date
 
 /**
- * 设置页「启动」一组：开机自动打开 HiCar（默认关，立即生效），[extraRows] 排在它下面（「自动连接手机」），
- * 再下面是开机静默连接（默认关，只在开机自动打开开着时起作用）；开机自动打开或自动连接手机（[autoConnect]）开着时，
- * 再往下列出还要车主做的系统设置：安卓 10 起的悬浮窗权限（带跳转；后台打开界面要靠它，自动连接时开热点也要界面在前台）、
+ * 设置页「启动」一组：开机自动打开 HiCar（默认开，立即生效），[extraRows] 排在它下面，
+ * 再下面是「开机后台等插线」（默认开：开机不打开首页，在后台等插线，只在开机自动打开开着时起作用）；
+ * 开机自动打开或后台等插线开着时，再往下列出还要车主做的系统设置：安卓 10 起的悬浮窗权限（带跳转；后台等插线时带到前台要靠它）、
  * 车机系统的自启动管理（比亚迪直接打开它的对话框；别的车机只能说明，带本应用系统设置页的跳转），以及上次开机的结果。
  */
 @Composable
@@ -52,8 +50,6 @@ internal fun BootStartSettingsSection(
     var overlay by remember(context) { mutableStateOf(BootStart.canDrawOverlays(context)) }
     val record = remember(context) { BootStart.lastRecord(context) }
     val installedAt = remember(context) { BootStart.installedAtMillis(context) }
-    // 自动连接手机在同一页里能切换：跟着 [autoConnect] 重算。
-    val wirelessWanted = remember(context, autoConnect) { BootStart.wirelessWanted(context) }
     val usbChanges by UsbAutoConnect.changes.collectAsState()
     val usbAutoConnect = remember(context, usbChanges) { UsbAutoConnect.isEnabled(context) }
     // 从系统设置页回来时重查悬浮窗权限。
@@ -77,22 +73,17 @@ internal fun BootStartSettingsSection(
         }
         if (!opened) Toast.makeText(context, noSettingsPage, Toast.LENGTH_LONG).show()
     }
-    // 静默时系统没有本地热点（安卓 8.0 以下，用不了无线）就只等插线，见 SilentConnectPolicy.route。
-    val hotspotSupported = WirelessNetworkPlan.hotspotSupported(Build.VERSION.SDK_INT)
-    // 开机后等不等插线（见 BootStartPolicy.waitForCable，开机时插着手机的情况不在这里说）、无线怎么自动连；静默时在后台。
+    // 开机后等不等插线（见 BootStartPolicy.waitForCable，开机时插着手机的情况不在这里说）；静默时在后台等。
     val afterBoot = when {
-        silent && (!wirelessWanted || !hotspotSupported) -> R.string.settings_boot_silent_wired
-        !wirelessWanted -> R.string.settings_boot_wired
-        usbAutoConnect -> if (silent) R.string.settings_boot_silent_wireless_both else R.string.settings_boot_wireless_both
-        else -> if (silent) R.string.settings_boot_silent_wireless_blocked else R.string.settings_boot_wireless_blocked
+        silent -> R.string.settings_boot_silent_wired
+        usbAutoConnect -> R.string.settings_boot_wired
+        else -> R.string.settings_boot_manual
     }
-    // 静默那一行的提示：开机自动打开关着时它不起作用；开着时说还缺什么（VPN 授权只影响先等插线的情况）。
-    val waitsForCable = !hotspotSupported ||
-        BootStartPolicy.waitForCable(
-            phonePlugged = false,
-            usbAutoConnect = usbAutoConnect,
-            wirelessWanted = wirelessWanted,
-        )
+    // 静默那一行的提示：开机自动打开关着时它不起作用；开着时说还缺什么（VPN 授权只影响在后台等插线）。
+    val waitsForCable = BootStartPolicy.waitForCable(
+        phonePlugged = false,
+        usbAutoConnect = usbAutoConnect,
+    )
     val silentNote = when {
         !enabled -> stringResource(R.string.settings_boot_silent_needs_boot)
         !silent -> null
@@ -117,7 +108,7 @@ internal fun BootStartSettingsSection(
             enabled = BootStart.isEnabled(context)
         }
         extraRows()
-        // 开机静默连接还没在车上验证过，暂时不显示（见 BootStart.SILENT_AVAILABLE）。
+        // 开机后台等插线：默认开，车主可以在这里关掉（默认值见 BootStart.isSilent）。
         if (BootStart.SILENT_AVAILABLE) SwitchRow(
             title = stringResource(R.string.settings_boot_silent),
             summary = stringResource(R.string.settings_boot_silent_summary),
@@ -141,7 +132,7 @@ internal fun BootStartSettingsSection(
                 }
             }
         }
-        // 比亚迪车机：开机自动打开、自动连接手机都要在它的「选择禁止后台启动项」里放行，开关没开也给入口。
+        // 比亚迪车机：开机自动打开、开机后台等插线都要在它的「选择禁止后台启动项」里放行，开关没开也给入口。
         val bydAutostart = remember(context) { BootStart.bydAutostartIntent(context) }
         if (!enabled && !autoConnect) {
             if (bydAutostart != null) BydAutostartRow { openFirstAvailable(listOf(bydAutostart, BootStart.appDetailsIntent(context))) }
@@ -201,9 +192,8 @@ private fun lastBootText(record: BootRecord): String {
             BootOutcome.BLOCKED_NO_OVERLAY -> R.string.settings_boot_outcome_no_overlay
             BootOutcome.NOT_SHOWN -> R.string.settings_boot_outcome_not_shown
             BootOutcome.FAILED -> R.string.settings_boot_outcome_failed
-            BootOutcome.SILENT_WIRED -> R.string.settings_boot_outcome_silent_wired
-            BootOutcome.SILENT_WIRELESS -> R.string.settings_boot_outcome_silent_wireless
-            BootOutcome.SILENT_STANDBY -> R.string.settings_boot_outcome_silent_standby
+            BootOutcome.SILENT_WIRED, BootOutcome.SILENT_WIRELESS, BootOutcome.SILENT_STANDBY ->
+                R.string.settings_boot_outcome_silent_wired
         },
     )
     return stringResource(R.string.settings_boot_last, time, kind, outcome)

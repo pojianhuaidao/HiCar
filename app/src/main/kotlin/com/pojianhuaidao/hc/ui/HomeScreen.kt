@@ -85,8 +85,6 @@ internal fun HomeScreen(
     onShowProjection: () -> Unit,
     onOpenSettings: () -> Unit,
     onExit: () -> Unit,
-    wiredOff: Boolean,
-    onWiredOffChange: (Boolean) -> Unit,
 ) {
     val identityLoaded = identity is IdentityLoader.Result.Loaded
     // 设置是在设置页里改的，回到首页时首页重新组合，这里每次读到的都是新值。
@@ -94,7 +92,7 @@ internal fun HomeScreen(
     // 插着线（或有线正在连）：无线的二维码 / 配对码位置换成「请用数据线连接手机」。
     // 「关闭有线」时插线不归本应用管，照旧显示二维码走无线。
     val plugged = remember(wired.phase, wireless.phase) { actions.phonePlugged() }
-    val cable = wired.phase != Phase.IDLE || (plugged && !wiredOff)
+    val cable = wired.phase != Phase.IDLE || plugged
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -115,14 +113,11 @@ internal fun HomeScreen(
                     .padding(horizontal = side),
             ) {
                 HomeTopBar(
-                    wiredOff,
-                    onWiredOffChange,
                     onOpenSettings,
                     onExit,
                     Modifier.padding(top = if (compact) 10.dp else 18.dp),
                 )
                 IdentityHomeNotice(identity, Modifier.padding(top = gap))
-                WifiRestoreCard(Modifier.padding(top = gap))
                 HomeBanners(wiredState, wireless, wirelessActions, Modifier.padding(top = gap))
                 ConnectCard(
                     wiredState,
@@ -138,7 +133,7 @@ internal fun HomeScreen(
                         .fillMaxWidth()
                         .padding(top = gap, bottom = if (compact) 8.dp else 12.dp),
                 )
-                HomeFooter(wiredOff)
+                HomeFooter()
             }
         }
     }
@@ -149,8 +144,6 @@ internal fun HomeScreen(
  */
 @Composable
 private fun HomeTopBar(
-    wiredOff: Boolean,
-    onWiredOffChange: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
@@ -161,8 +154,6 @@ private fun HomeTopBar(
             PageTitle(stringResource(R.string.app_name))
         },
         end = {
-            // 「关闭有线」：关掉后整个应用不再检测、不再走有线，只用无线（存在 hicar-wireless 的 wired_off）。
-            WiredOffToggle(wiredOff, onWiredOffChange)
             ThemeToggle()
             TopBarButton(stringResource(R.string.action_settings), onOpenSettings, glyph = Glyphs.Gear)
             // 退出：停连接、按「退出时重新打开车机热点」开关决定要不要重开车机热点，然后结束进程（见 MainActivity.exitApp）。
@@ -246,28 +237,11 @@ private fun ConnectCard(
                     buttons = { WiredButtons(wired, actions, onShowProjection) },
                 )
             }
-            wireless.phase != WirelessPhase.IDLE -> {
-                // 手机要了码就别把扫码页撤掉：认证已开始（阶段切到连接中）时二维码和连接码还得摆在屏幕上，
-                // 否则手机提示输码、车机这边只剩下投屏进度，看不到码。
-                val qr = wireless.qrCode.takeIf {
-                    wireless.phase == WirelessPhase.WAITING_FOR_SCAN || wireless.pinRequired
-                }
-                if (qr != null) {
-                    WirelessScanContent(wireless, qr, wirelessActions, fillHeight, wide, cable)
-                } else {
-                    Hero(
-                        fillHeight,
-                        top = { StatusHead(Glyphs.Wifi, wirelessPhaseTitle(wireless), Palette.Text) },
-                        body = { WirelessStatusBody(wireless) },
-                        buttons = { WirelessActiveButtons(wireless, wirelessActions) },
-                    )
-                }
-            }
             else -> Hero(
                 fillHeight,
-                top = { StatusHead(Glyphs.Wifi, stringResource(R.string.home_way_scan_title), Palette.Text) },
-                body = { IdleLines(wireless) },
-                buttons = { IdleButtons(wired, wireless, identityLoaded, actions, wirelessActions) },
+                top = { StatusHead(Glyphs.Plug, stringResource(R.string.phase_waiting_for_phone), Palette.Text) },
+                body = { Line(stringResource(R.string.hint_idle), Palette.Muted) },
+                buttons = { IdleButtons(wired, actions) },
                 buttonsFirst = true,
             )
         }
@@ -368,7 +342,7 @@ private fun HomeBanners(
     val wiredNotice = wired.notice?.let { noticeText(it) }
     val wirelessNotice = wireless.notice?.takeUnless { it == WirelessNotice.WiredOnly }?.let { wirelessNoticeText(it) }
     // 缺身份参数由上面的身份提示卡片说，不重复。
-    val hold = wireless.autoHold?.takeIf { it.needsAction() && it != AutoHold.IDENTITY_MISSING }
+    val hold = wireless.autoHold?.takeIf { it.needsAction() && it != AutoHold.IDENTITY_MISSING && it != AutoHold.WIRED_ONLY }
     val holdText = hold?.let { wirelessAutoHoldText(it) }
     if (wiredNotice == null && wirelessNotice == null && holdText == null) return
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -390,10 +364,7 @@ private fun HomeBanners(
 @Composable
 private fun IdleButtons(
     wired: ConnectionUiState,
-    wireless: WirelessUiState,
-    identityLoaded: Boolean,
     actions: HomeActions,
-    wirelessActions: WirelessActions,
 ) {
     when {
         wired.notice == Notice.VpnConsentRequired -> PillButton(stringResource(R.string.action_grant_vpn), actions.onGrantVpn, wide = true)
@@ -401,9 +372,8 @@ private fun IdleButtons(
             PillButton(stringResource(R.string.action_reset_trust), actions.onResetTrustStore, wide = true)
         else -> {
             // 手机插着却没在连（点过停止、还没同意 VPN 授权、插线时界面没开）：给一个连它的按钮，不用拔了重插。
-            val plugged = remember(wired.phase, wired.notice, wireless.phase) { actions.phonePlugged() }
+            val plugged = remember(wired.phase, wired.notice) { actions.phonePlugged() }
             if (plugged) PillButton(stringResource(R.string.home_connect_plugged), actions.onStart, primary = true, wide = true)
-            WirelessIdleButtons(wireless, identityLoaded, wirelessActions)
         }
     }
 }
@@ -450,7 +420,7 @@ private fun WiredButtons(state: ConnectionUiState, actions: HomeActions, onShowP
 
 /** 页脚：左边当前模式，右边版本。[wiredOff] 跟着「关闭有线」开关走，关了就是「只用无线」。 */
 @Composable
-private fun HomeFooter(wiredOff: Boolean, modifier: Modifier = Modifier) {
+private fun HomeFooter(modifier: Modifier = Modifier) {
     val style = UiType.footer(LocalCompact.current)
     Row(
         modifier
@@ -458,14 +428,12 @@ private fun HomeFooter(wiredOff: Boolean, modifier: Modifier = Modifier) {
             .padding(bottom = if (LocalCompact.current) 8.dp else 14.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        Text(stringResource(R.string.home_mode, modeSummary(wiredOff)), style = style, color = Palette.Muted, modifier = Modifier.weight(1f))
+        Text(stringResource(R.string.home_mode, modeSummary()), style = style, color = Palette.Muted, modifier = Modifier.weight(1f))
         Text(stringResource(R.string.home_version, BuildConfig.VERSION_NAME), style = style, color = Palette.Muted)
     }
 }
 
-/** 当前模式一句话：「无线 + 有线」或「只用无线」。按首页「关闭有线」的当前状态算，不看偏好里存的值。 */
+/** 当前模式一句话：本应用只做有线，固定显示「仅 USB 数据线」。 */
 @Composable
-internal fun modeSummary(wiredOff: Boolean): String {
-    if (wiredOff) return stringResource(R.string.home_mode_wireless_only)
-    return stringResource(R.string.home_mode_both)
-}
+internal fun modeSummary(@Suppress("UNUSED_PARAMETER") wiredOff: Boolean = false): String =
+    stringResource(R.string.home_mode_wired_only)

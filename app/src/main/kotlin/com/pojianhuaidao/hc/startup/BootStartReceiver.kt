@@ -17,16 +17,13 @@ import com.pojianhuaidao.hc.platform.log.Log
 /**
  * 开机广播接收器（清单里默认停用，设置「开机自动打开 HiCar」打开时才启用）。冷启动和熄火后再点火都走这里。
  *
- * 默认只打开界面，不起服务，连接要的前台服务由界面打开后发起（[BootLaunchWatch]）。
- * 设置「开机静默连接」开着时不打开界面，在后台起前台服务等待（[SilentBootWatch]），后台开始不了再改走打开界面。
+ * 「开机静默连接」默认开着：不打开界面，在后台起前台服务等插线（[SilentBootWatch]），后台开始不了再改走打开界面，
+ * 由界面说明原因；用户在设置里关掉它以后就只打开界面（[BootLaunchWatch]），连接要的前台服务由界面发起。
  */
 class BootStartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (!BootStartPolicy.isBootBroadcast(intent.action)) return
         val app = context.applicationContext
-        // 熄火不一定结束进程：点火时也补一次「暂停车机 WiFi 扫描」的恢复、自动打开的车机热点的关闭。
-        (app as? HiCarApp)?.scanPause?.recover("开机或点火")
-        (app as? HiCarApp)?.carHotspotAuto?.recover("开机或点火")
         if (app is HiCarApp && BootStart.isSilent(app)) {
             SilentBootWatch(app, goAsync()).start()
         } else {

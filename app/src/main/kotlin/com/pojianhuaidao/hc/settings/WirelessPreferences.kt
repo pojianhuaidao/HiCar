@@ -24,11 +24,15 @@ class WirelessPreferences(context: Context) {
     private val directGroupRandom = SecureRandom().asKotlinRandom()
 
     /**
-     * 只用数据线连接：**已写死为关**（「连接方式」设置项已移除，见 [wiredOff]）。旧版存下的开关值不再读取，
-     * 写进来也不生效，所以无线始终可走。留着这个属性只为兼容原有判定（[wiredOff] 是它反过来的一面）。
+     * 只用数据线连接：**已写死为开**（本应用只做有线，作为官方 HiCar 无线版的补充）。
+     *
+     * 这个属性是无线侧所有入口的总闸：蓝牙触发（`BluetoothTrigger.listens`）、开机自动连接
+     * （`BootStartPolicy.wirelessWanted`）、无线启动流程（`WirelessStartFlow`）、无线回连
+     * （`WirelessController` 多处）都读它。恒为 true 时这些入口一律不进，插线走有线照旧。
+     * 旧版存下的开关值不再读取，写进来也不生效。
      */
     var wiredOnly: Boolean
-        get() = false
+        get() = true
         set(@Suppress("UNUSED_PARAMETER") value) = Unit
 
     /**
@@ -36,7 +40,7 @@ class WirelessPreferences(context: Context) {
      * 不要求 VPN，只用无线（[wiredOnly] 是反过来的旧开关，设置在界面上已移除）。
      */
     var wiredOff: Boolean
-        get() = prefs.getBoolean(KEY_WIRED_OFF, false)
+        get() = false
         set(value) = prefs.edit { putBoolean(KEY_WIRED_OFF, value) }
 
     /**

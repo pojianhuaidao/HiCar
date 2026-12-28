@@ -9,8 +9,6 @@ import com.pojianhuaidao.hc.IdentityLoader
 import com.pojianhuaidao.hc.HiCarApp
 import com.pojianhuaidao.hc.platform.log.Log
 import com.pojianhuaidao.hc.platform.net.VpnConsent
-import com.pojianhuaidao.hc.wireless.WirelessNetworkPlan
-import com.pojianhuaidao.hc.wireless.WirelessUiState
 
 // 设置「开机静默连接」的安卓接线（判定见 SilentConnectPolicy）：开机广播进来后在后台开始等待（SilentBootWatch），
 // 手机连上时把界面带到前台（ProjectionSurfacer）。
@@ -37,24 +35,20 @@ internal class SilentBootWatch(
         val kind = if (BootStartPolicy.isFreshBoot(sinceBootMillis)) "系统刚启动" else "系统已运行 ${sinceBootMillis / 60_000} 分钟"
         route = SilentConnectPolicy.route(
             silent = true,
-            waitForCable = BootStart.waitForCable(app),
             identityLoaded = IdentityLoader.load(app) is IdentityLoader.Result.Loaded,
             vpnGranted = VpnConsent.isGranted(app),
-            wirelessPermissionsGranted = BootStart.wirelessPermissionsGranted(app),
-            hotspotSupported = WirelessNetworkPlan.hotspotSupported(Build.VERSION.SDK_INT),
         )
         Log.i(BootStart.TAG, "收到开机广播（$kind），开机静默连接开着：$route，安卓 API ${Build.VERSION.SDK_INT}")
         if (route.opensUi) return openUi("后台等待缺前提（$route）")
         // 先记一笔：进程之后被收掉的话，设置页至少知道开机广播送到了。
         record(BootOutcome.PENDING)
-        if (route == BootRoute.SILENT_WIRED) startWired() else app.wireless.onSilentBoot()
+        startWired()
         startedAt = SystemClock.elapsedRealtime()
         handler.postDelayed(::check, SilentConnectPolicy.POLL_MS)
     }
 
-    /** 和界面上点「开始」一样的顺序：无线在等回连的话先让出，再开始有线。 */
+    /** 和界面上点「开始」一样：起前台服务，进后台等插线。 */
     private fun startWired() {
-        app.wireless.yieldToWired()
         app.connection.start()
     }
 
@@ -65,15 +59,7 @@ internal class SilentBootWatch(
         when (result) {
             SilentCheck.PENDING -> handler.postDelayed(::check, SilentConnectPolicy.POLL_MS)
             SilentCheck.OPEN_UI -> openUi("后台等待没建立起来（${snapshotText()}）")
-            SilentCheck.WIRED_INSTEAD -> {
-                route = SilentConnectPolicy.wiredRoute(VpnConsent.isGranted(app))
-                if (route.opensUi) return openUi("用不了无线，改等插线也缺前提（$route）")
-                Log.i(BootStart.TAG, "开机静默连接：这台车机用不了无线，改在后台等插线")
-                startWired()
-                startedAt = SystemClock.elapsedRealtime()
-                handler.postDelayed(::check, SilentConnectPolicy.POLL_MS)
-            }
-            SilentCheck.WAITING, SilentCheck.STANDBY -> {
+            SilentCheck.WAITING -> {
                 done = true
                 SilentConnectPolicy.outcome(route, result)?.let { record(it) }
                 Log.i(BootStart.TAG, "开机静默连接：$result（${snapshotText()}），不打开界面")
@@ -85,19 +71,15 @@ internal class SilentBootWatch(
     private fun snapshot(): SilentSnapshot {
         val wired = app.connection
         val wiredState = wired.state.value
-        val wireless = app.wireless
         return SilentSnapshot(
             wiredWaiting = wired.wantsForeground && wired.serviceInForeground,
             wiredBlocked = !wiredState.active && wiredState.notice != null && !wired.wantsForeground,
-            wirelessWaiting = wireless.wantsForeground && wireless.serviceInForeground,
-            wirelessHold = wireless.state.value.autoHold,
         )
     }
 
     private fun snapshotText(): String {
         val s = snapshot()
-        return "有线 ${if (s.wiredWaiting) "在等" else if (s.wiredBlocked) "开始不了" else "没在等"}，" +
-            "无线 ${if (s.wirelessWaiting) "在等" else "没在等（${s.wirelessHold ?: "还没判断"}）"}"
+        return "有线 ${if (s.wiredWaiting) "在等" else if (s.wiredBlocked) "开始不了" else "没在等"}"
     }
 
     /** 改走原来打开界面的路：开机广播交给它接着握。 */
@@ -129,20 +111,15 @@ internal class ProjectionSurfacer(private val app: HiCarApp) {
     /** 主线程。 */
     fun onStateChanged() {
         val wired = app.connection.state.value
-        // 无线调度还没建的话不为看一眼状态去建它（建的时候会注册广播、启停组件）。
-        val wireless = app.wirelessIfCreated?.state?.value ?: WirelessUiState()
         val surface = tracker.observe(
             uiVisible = app.uiVisibility.visible,
             wiredPhase = wired.phase,
             wiredAttempt = wired.attempt,
-            wirelessPhase = wireless.phase,
-            wirelessStep = wireless.step,
-            wirelessAttempt = wireless.attempt,
         ) { BootStart.silentEffective(app) } ?: return
         val overlay = !BootStartPolicy.overlayRequired(Build.VERSION.SDK_INT) || BootStart.canDrawOverlays(app)
         Log.i(
             BootStart.TAG,
-            "开机静默连接：${if (surface.wireless) "无线" else "有线"}第 ${surface.attempt} 次连接 ${surface.what}，" +
+            "开机静默连接：有线第 ${surface.attempt} 次连接 ${surface.what}，" +
                 "界面不在前台，带到前台${if (overlay) "" else "（没有悬浮窗权限，多半被系统拦下）"}",
         )
         try {
