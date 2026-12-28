@@ -7,6 +7,8 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -22,6 +24,20 @@ import kotlin.test.assertTrue
  * 向量由 C 实现产出，见 accessory-vectors.json。
  */
 class CVectorsTest {
+
+    /**
+     * 0.3.75：C 向量按原厂 7 字段形态逐字节对照，服务身份镜像只在真机默认开。
+     * 每个用例前锁回 7 字段，用例后恢复真机默认值，避免影响其它测试类。
+     */
+    @BeforeTest
+    fun lockSevenFieldForm() {
+        AuthCompatFlags.mirrorPeerService = false
+    }
+
+    @AfterTest
+    fun restoreMirrorFlag() {
+        AuthCompatFlags.mirrorPeerService = true
+    }
 
     private class Run(val outputs: List<String>, val results: List<Int>, val actions: List<AccessoryAction>)
 

@@ -8,6 +8,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -22,6 +24,20 @@ import kotlin.test.assertTrue
  * 期望字节按 Python json.dumps(..., ensure_ascii=False, separators=(",", ":")) 的紧凑输出生成，见向量里的 envelope 一节。
  */
 class HiCarAuthSessionTest {
+
+    /**
+     * 0.3.75：本类按向量逐字节比对整条会话字节流，服务身份镜像只在真机默认开，这里锁回 7 字段。
+     */
+    @BeforeTest
+    fun lockSevenFieldForm() {
+        AuthCompatFlags.mirrorPeerService = false
+    }
+
+    @AfterTest
+    fun restoreMirrorFlag() {
+        AuthCompatFlags.mirrorPeerService = true
+    }
+
     private val env = Vectors.envelope
     private val carInfo: Map<String, String> = env["carInfo"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content }
 

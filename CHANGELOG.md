@@ -1,5 +1,20 @@
 > 版本号说明：0.3.62 / 0.3.63 / 0.3.64 已由 12-20 的另一条工作线占用（`8407b7f`、`d3c1b89`、`3a91587`、`004adef`，未并入 `main`，`output/` 里也有同名旧 APK：`HiCar-0.3.62-release-8407b7f.apk`、`HiCar-0.3.63-release-3a91587.apk`）。本线接着 0.3.61 往下修，占 0.3.65，避免现场混包。
 
+## 0.3.75（应答回带对端服务身份；修 peerUserType 字符串解析）
+
+12-28 12:17 诊断日志（`hicar-diagnostics-20261228-121742.txt`，0.3.74 包，7467 行）把 0.3.74 的三处留证读成了结论：12:17:09 `PIN_PAIRING` 配对落库成功、真机首帧视频；12:17:37 断开重连 `TRUSTED_RECONNECT` → 12:17:38 `0x8080 / errorCode=17`，与 07:28 那趟完全同形，第三趟仍是「重配救不回 authId 关联」。
+
+- 判读（三条留证）：`配对报文原文(0x1/0x2/0x3)` 显示手机在 PAKE/交换阶段**既不带 `key_alias` 也不带 `serviceType`**，`0x0001` 只有 `version/support256mod/operationCode`；`STS 开始请求原文`（437 字符）显示手机**带了**服务身份——`pkgName=com.huawei.hicar`、`serviceType=53465854455354`（十六进制文本，即 `SFXTEST`）、`peerUserType="1"`、`keyLength="16"`、`peerAuthId` 128 字符；`STS-START 对端请求字段` 里 `peerUserType` 一直打印成 `-`。
+- 定因分流：`serviceType` 有值而手机仍报 `generate_service_id Service type length is: 0`，按既定分流落「service_id 生成与本地分区键解耦」这一支——缺的是给手机的 service type，不是签名口径。
+- 修复（`peerUserType` 解析）：真机发的是字符串 `"peerUserType":"1"`（与 `keyLength` 同款），`HiChainParse.authStartRequest` 原实现只走 `intValue`，字符串一律返回 null，诊断里永远是 `-`。改为「字符串优先、数字兜底」，与 `keyLength` 写法对齐。
+- 重开（服务身份镜像，默认开）：`HiChainBuild.authStartResponse` 增加 `mirrorPkgName / mirrorServiceType` 两个可选参数，`KeyAgreement.startResponse` 按开关把对端带来的 `pkgName`、`serviceType` 追加在 7 个原字段之后；原 7 个字段的取值与顺序不动，配对阶段 `0x0001/0x0002/0x0003` 报文不受影响。取值先过 `safeToken`（只收字母数字与 `._-`、长度 ≤64），带引号/空格一律丢弃，避免把对端内容拼坏 JSON。
+- 纠正（撤回依据不成立）：0.3.74 撤回镜像的依据是「原厂车机应答只回 7 个字段」，来源为 `core/auth/src/test/resources/.../accessory-vectors.json`——该文件 `service` 段是 `{"packageName":"org.example.auth","serviceType":"EXAMPLE"}`，`repo/` 下另有一份同源副本，实为上游社区项目 OpenHC 的测试样例，不是原厂抓包或原厂实现，不足以否证真机行为。
+- 开关：`AuthCompatFlags.mirrorPeerService`（`-Dhicar.mirrorPeerService=false` 可回退到 0.3.74 的 7 字段形态），`describe()` 增加「服务身份镜像=开/关」，STS 诊断行写出实际下发的字段集。
+- 测试：`HiChainMessagesTest` 补字符串形态 `peerUserType` 解析、镜像追加（原 7 字段不动、`pkgName` 在前）、非法字符不过滤进报文三种情形；C 向量与整条会话字节流比对（`CVectorsTest`、`HiCarAuthSessionTest`）在用例前锁回 7 字段、用例后恢复真机默认值，向量仍逐字节不变。
+- 版本：`versionCode = 375`，`versionName = "0.3.75"`。
+
+上车口径：装本包 → 手机删掉车机记录 → 重新 PIN 配对（等首帧视频跑通）→ 断开等自动免码回连。看 `STS-START 对端请求字段 … 应答字段=…（另镜像 pkgName=…、serviceType=…）` 这行确认镜像已下发；若仍 17，同时抓手机侧 `hilog -e HiChain` 看 `generate_service_id Service type length is:` 是否还报 0——不再报 0 说明这一层已收紧，下一步转 meta node 写入（`addMultiMembersExt … ret:8195`）。
+
 ## 0.3.74（配对阶段原文留证；STS 请求字段落日志，镜像方案被向量反证撤回）
 
 12-28 07:30 诊断日志（`hicar-diagnostics-20261228-073001.txt`，0.3.73 现场，6489 行）把 0.3.73 的待办跑完了：07:29:22 手机删记录后重新 PIN 配对，`[2] Authenticated(PIN_PAIRING)` → 建直连组 5745MHz → `VideoStarted(2400x896@60)`，投屏跑通；07:29:55 断开重连，`[3] AuthStarted(TRUSTED_RECONNECT)` → `收到 0x8080，不回` → `免码回连被手机拒绝（errorCode=17）`。也就是说**重配之后免码回连仍然 17**，0.3.73 的「不作废、不重拨、不推进」行为符合预期，结论落在「重配救不回 authId 关联」这一层。

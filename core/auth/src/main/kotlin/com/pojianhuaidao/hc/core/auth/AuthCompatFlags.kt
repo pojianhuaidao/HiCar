@@ -47,11 +47,33 @@ object AuthCompatFlags {
     /** 本项目 0.3.63 及以前使用的认证库 `oper_type`。 */
     const val OPER_HICHAIN_LEGACY = 3
 
+    /**
+     * 0.3.75：STS 开始应答里是否把对端开始请求带的服务身份（`pkgName` / `serviceType`）原样带回。
+     *
+     * 背景：手机侧 hilog 的失败链是 `generate_service_id Service type length is: 0` →
+     * `is_trust_peer` 失败 → `AuthMetaGetPeerMetaNodeIdByPeerAuthId# not found by authId` →
+     * `verify Verify failed` → `errorCode=17`。缺的是 service type，而不是签名口径（v0–v13 全灭）。
+     *
+     * 0.3.74 曾按「原厂车机只回 7 字段」撤回镜像，但那条依据是
+     * `core/auth/src/test/resources/.../accessory-vectors.json`，实为上游社区项目 OpenHC 的测试样例，
+     * 不是原厂抓包或原厂实现，不足以否证真机行为；12-28 日志又确认手机请求里确有
+     * `pkgName=com.huawei.hicar`、`serviceType=53465854455354`。
+     *
+     * `true`（默认）：应答在 7 字段后追加对端带来的 `pkgName`/`serviceType`，供手机 `generate_service_id` 取值；
+     * `false`：回到 0.3.74 的 7 字段形态，用于对照实测与回退。
+     *
+     * 只补字段、不动已有 7 个字段的取值与顺序；配对阶段（0x0001/0x0002/0x0003）报文不受影响。
+     */
+    @Volatile
+    var mirrorPeerService: Boolean =
+        System.getProperty("hicar.mirrorPeerService", "true").toBoolean()
+
     /** 原厂 HiCar 2.1 的 hichain 通道 `oper_type`。 */
     const val OPER_HICHAIN_ORIGINAL = 2
 
     internal fun describe(): String =
         "hiChainOperType=$hiChainOperType，取证日志=" + (if (forensicLogging) "开" else "关") +
             "，authId形态=" + (if (authIdWireBinary) "binary32" else "ascii64") +
-            "，STS口径穷举=" + (if (StsProofVariants.sweepEnabled) "开" else "关")
+            "，STS口径穷举=" + (if (StsProofVariants.sweepEnabled) "开" else "关") +
+            "，服务身份镜像=" + (if (mirrorPeerService) "开" else "关")
 }

@@ -223,7 +223,10 @@ internal object HiChainParse {
         val (current, minimum) = payload.requireVersion()
         val pkgName = payload.stringValue("pkgName")?.takeIf { it.isNotEmpty() }
         val serviceType = payload.stringValue("serviceType")?.takeIf { it.isNotEmpty() }
-        val peerUserType = payload.intValue("peerUserType")?.takeIf { it >= 0 }
+        // 0.3.75：真机手机发的是字符串 `"peerUserType":"1"`（与 keyLength 同款写法），原实现只认 JSON 数字，
+        // 结果诊断里永远是 "-"，应答侧也拿不到真实角色。两种写法都要认。
+        val peerUserType = (payload.stringValue("peerUserType")?.trim()?.toIntOrNull()
+            ?: payload.intValue("peerUserType"))?.takeIf { it >= 0 }
         val peerAuthIdText = payload.stringValue("peerAuthId")?.takeIf { it.isNotEmpty() }
         return StsStartRequest(
             current, minimum, op, challenge, epk, keyLength,
@@ -287,9 +290,19 @@ internal object HiChainBuild {
         "{\"message\":${HiChainCode.EXCHANGE_RESPONSE},\"payload\":{\"exAuthInfo\":\"${hex(cipher)}\"}}"
 
     /**
+     * 只允许字母数字与 `.`、`_`、`-` 的短字符串进报文，避免把对端送来的任意内容拼进 JSON。
+     * pkgName（`com.huawei.hicar`）与 serviceType（十六进制文本）都在此范围内。
+     */
+    private fun safeToken(value: String?): String? =
+        value?.takeIf { it.isNotEmpty() && it.length <= 64 && it.all { c -> c.isLetterOrDigit() || c in "._-" } }
+
+    /**
      * [peerUserType] 是发送方自己的角色：车机为 0（配件），以字符串形式写出。
      *
-     * 0.3.74：曾加过 mirror 参数把对端服务身份追回 payload，被 C 参考向量反证（原厂车机只回 7 个字段）后撤回。
+     * 0.3.74：曾加过 mirror 参数把对端服务身份追回 payload，被「原厂只回 7 字段」反证后撤回。
+     * 0.3.75 重开，见 [com.pojianhuaidao.hc.core.auth.AuthCompatFlags.mirrorPeerService]：
+     * 那条反证依据 `accessory-vectors.json` 实为上游社区项目 OpenHC 的样例，不是原厂抓包，证据强度不足；
+     * 而 12-28 新日志确认手机开始请求确实带 `pkgName`/`serviceType`，手机侧缺的正是 service type。
      */
     fun authStartResponse(
         authData: ByteArray,
@@ -298,11 +311,18 @@ internal object HiChainBuild {
         salt: ByteArray,
         selfAuthId: ByteArray,
         peerUserType: Int,
-    ): String =
-        "{\"authForm\":0,\"message\":${HiChainCode.AUTH_START_RESPONSE},\"payload\":{" +
+        mirrorPkgName: String? = null,
+        mirrorServiceType: String? = null,
+    ): String {
+        val mirror = buildString {
+            safeToken(mirrorPkgName)?.let { append(",\"pkgName\":\"$it\"") }
+            safeToken(mirrorServiceType)?.let { append(",\"serviceType\":\"$it\"") }
+        }
+        return "{\"authForm\":0,\"message\":${HiChainCode.AUTH_START_RESPONSE},\"payload\":{" +
             "\"authData\":\"${hex(authData)}\",\"challenge\":\"${hex(challenge)}\",\"epk\":\"${hex(epk)}\"," +
             "\"salt\":\"${hex(salt)}\",$VERSION_FIELDS,\"peerAuthId\":\"${hex(selfAuthId)}\"," +
-            "\"peerUserType\":\"$peerUserType\"}}"
+            "\"peerUserType\":\"$peerUserType\"$mirror}}"
+    }
 
     fun authAckResponse(authReturn: ByteArray): String =
         "{\"authForm\":0,\"message\":${HiChainCode.AUTH_ACK_RESPONSE},\"payload\":{\"authReturn\":\"${hex(authReturn)}\"}}"

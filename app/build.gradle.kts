@@ -58,8 +58,8 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         // versionCode = 主版本 × 10000 + 次版本 × 100 + 补丁号。
-        versionCode = 374
-        versionName = "0.3.74"
+        versionCode = 375
+        versionName = "0.3.75"
         // 0.3.71：STS 证明签名口径。正式包 -1 = 不固定（车上自己按 12 套穷举）；
         // 固定口径测试包的 flavor 会把它覆盖成具体某一套（见文件末尾 stsVariants 段）。
         buildConfigField("int", "STS_VARIANT", "-1")

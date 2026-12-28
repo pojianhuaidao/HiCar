@@ -167,8 +167,9 @@ class HiChainMessagesTest {
     }
 
     /**
-     * 0.3.74：手机开始请求里的服务身份要留得住（下一轮不必再推断手机到底带了什么），
-     * 但应答仍按原厂形态只回 7 个字段——镜像方案被 C 参考向量反证后撤回。
+     * 0.3.74：手机开始请求里的服务身份要留得住（下一轮不必再推断手机到底带了什么）。
+     * 0.3.75：真机手机发的是字符串 `"peerUserType":"1"`，必须解析出来；应答默认仍回 7 字段，
+     * 只有显式传入镜像参数时才在末尾追加 pkgName/serviceType（实验开关，见 AuthCompatFlags.mirrorPeerService）。
      */
     @Test
     fun authStartRequestKeepsServiceIdentityForDiagnostics() {
@@ -184,6 +185,18 @@ class HiChainMessagesTest {
         assertEquals(1, parsed.peerUserType)
         assertEquals(64, parsed.peerAuthIdText?.length)
 
+        // 真机形态：peerUserType 是字符串（12-28 日志原文 peerUserType="1"）。
+        val stringForm = HiChainParse.authStartRequest(
+            obj(
+                "{\"operationCode\":2,\"challenge\":\"${"1A".repeat(16)}\",\"epk\":\"${"2B".repeat(32)}\"," +
+                    "\"keyLength\":\"16\",\"version\":{\"currentVersion\":\"1.0.0\",\"minVersion\":\"1.0.0\"}," +
+                    "\"peerUserType\":\"1\",\"pkgName\":\"com.huawei.hicar\"," +
+                    "\"serviceType\":\"53465854455354\"}",
+            ),
+        )
+        assertEquals(1, stringForm.peerUserType, "字符串形态的 peerUserType 必须解析出来")
+        assertEquals("53465854455354", stringForm.serviceType)
+
         // 手机没带服务身份：一律 null，不影响原有字段解析。
         val bare = HiChainParse.authStartRequest(
             obj(
@@ -196,7 +209,7 @@ class HiChainMessagesTest {
         assertNull(bare.peerUserType)
         assertNull(bare.peerAuthIdText)
 
-        // 应答形态与 0.3.73 一致：只有原厂那 7 个字段，不追加对端服务身份。
+        // 不传镜像参数时，应答形态与 0.3.73 一致：只有原厂那 7 个字段。
         val answer = HiChainBuild.authStartResponse(
             byteArrayOf(1), ByteArray(16), ByteArray(32), ByteArray(16), ByteArray(32), 0,
         )
@@ -207,6 +220,21 @@ class HiChainMessagesTest {
                 "\"peerAuthId\":\"${"00".repeat(32)}\",\"peerUserType\":\"0\"}}",
             answer,
         )
+
+        // 传入镜像参数时：7 个原字段不动，只在末尾追加，顺序固定 pkgName 在前。
+        val mirrored = HiChainBuild.authStartResponse(
+            byteArrayOf(1), ByteArray(16), ByteArray(32), ByteArray(16), ByteArray(32), 0,
+            mirrorPkgName = "com.huawei.hicar", mirrorServiceType = "53465854455354",
+        )
+        assertEquals(answer.dropLast(2) + ",\"pkgName\":\"com.huawei.hicar\"," +
+            "\"serviceType\":\"53465854455354\"}}", mirrored)
+
+        // 带引号/空白等非法字符的取值一律不进报文，避免拼坏 JSON。
+        val sanitized = HiChainBuild.authStartResponse(
+            byteArrayOf(1), ByteArray(16), ByteArray(32), ByteArray(16), ByteArray(32), 0,
+            mirrorPkgName = "com.huawei.hicar\",\"evil\":\"1", mirrorServiceType = " ",
+        )
+        assertEquals(answer, sanitized)
     }
 
     @Test

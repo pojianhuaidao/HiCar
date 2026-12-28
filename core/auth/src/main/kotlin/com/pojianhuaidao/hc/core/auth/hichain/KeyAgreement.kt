@@ -17,6 +17,7 @@
  */
 package com.pojianhuaidao.hc.core.auth.hichain
 
+import com.pojianhuaidao.hc.core.auth.AuthCompatFlags
 import com.pojianhuaidao.hc.core.auth.AuthDiagnostics
 import com.pojianhuaidao.hc.core.auth.HcError
 import com.pojianhuaidao.hc.core.auth.LocalIdentity
@@ -332,12 +333,15 @@ internal class StsServer(
         if (base.state == ProtocolState.INIT) {
             myChallenge = random.draw(KeyAgreementConst.CHALLENGE_LENGTH)
         }
-        // 0.3.74 曾打算把手机请求里的服务身份镜像回应答，被 C 参考向量反证后撤回：
-        // 向量里手机开始请求带 pkgName/serviceType，而原厂车机应答只回 7 个字段，镜像会偏离原厂形态；
-        // 何况手机侧 `generate_service_id Service type length is: 0` 是它自己取不到 service type，
-        // 回读车机的镜像改不了这一条。应答保持 0.3.73 形态，请求字段只落日志留证。
+        // 0.3.74 曾打算把手机请求里的服务身份镜像回应答，被 C 参考向量反证后撤回。
+        // 0.3.75 重开（默认开，开关见 AuthCompatFlags.mirrorPeerService）：那份"参考向量"实为上游社区
+        // 项目 OpenHC 的测试样例，不是原厂实现；而 12-28 日志确认手机上缺的正是 service type。
+        // 已有 7 个字段的取值与顺序不变，只在末尾追加对端带来的 pkgName/serviceType。
+        val mirror = AuthCompatFlags.mirrorPeerService
         val text = HiChainBuild.authStartResponse(
             authData, myChallenge, selfEphemeralPublic, salt, selfId, PEER_USER_TYPE_ACCESSORY,
+            mirrorPkgName = if (mirror) request.pkgName else null,
+            mirrorServiceType = if (mirror) request.serviceType else null,
         )
         base.setState(ProtocolState.START_RESPONSE)
         cachedStartResponse = text
@@ -361,12 +365,20 @@ internal class StsServer(
                 "selfAuthId(${identity.authId.size}B)=${identity.authId.diagHex()}",
         )
         // 0.3.74：手机这趟到底带没带服务身份、authId 是什么形态，一行落定，下一轮不用再靠推断。
+        // 0.3.75：应答形态跟着开关走，日志里写出实际下发的字段集，避免再靠猜。
+        val mirrored = buildList {
+            if (mirror) {
+                request.pkgName?.let { add("pkgName=$it") }
+                request.serviceType?.let { add("serviceType=$it") }
+            }
+        }
         AuthDiagnostics.emit(
             "STS-START 对端请求字段 pkgName=${request.pkgName ?: "-"} " +
                 "serviceType=${request.serviceType ?: "-"} " +
                 "peerUserType=${request.peerUserType ?: "-"} " +
                 "peerAuthId原文长度=${request.peerAuthIdText?.length ?: 0} " +
-                "应答字段=authData+challenge+epk+salt+version+peerAuthId+peerUserType",
+                "应答字段=authData+challenge+epk+salt+version+peerAuthId+peerUserType" +
+                (if (mirrored.isEmpty()) "（未镜像服务身份）" else "（另镜像 " + mirrored.joinToString("、") + "）"),
         )
         return text
     }
