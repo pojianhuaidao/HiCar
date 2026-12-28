@@ -11,7 +11,6 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 // 0.3.36：热点逐路读取写进应用日志（诊断文件），不能用 android.util.Log，否则导出的文件里没有这些行。
-import com.pojianhuaidao.hc.platform.log.Log
 import com.pojianhuaidao.hc.BuildConfig
 import com.pojianhuaidao.hc.IdentityLoader
 import com.pojianhuaidao.hc.audio.MicPermission
@@ -28,16 +27,11 @@ import com.pojianhuaidao.hc.core.common.identity.DeviceId
 import com.pojianhuaidao.hc.connection.UsbAutoConnect
 import com.pojianhuaidao.hc.identity.BuildStamp
 import com.pojianhuaidao.hc.location.CarLocationFeed
-import com.pojianhuaidao.hc.platform.wifi.HotspotProbe
-import com.pojianhuaidao.hc.platform.wifi.LocalHotspotRules
-import com.pojianhuaidao.hc.platform.wifi.SoftApConfigReader
 import com.pojianhuaidao.hc.settings.AppSettings
 import com.pojianhuaidao.hc.settings.AudioPreferences
 import com.pojianhuaidao.hc.settings.ClarityPreferences
-import com.pojianhuaidao.hc.settings.WirelessPreferences
 import com.pojianhuaidao.hc.trust.FileTrustStore
 import com.pojianhuaidao.hc.startup.BootStart
-import com.pojianhuaidao.hc.wireless.WirelessPermissions
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -114,17 +108,10 @@ internal object DiagnosticsExport {
 
     private fun writeReport(app: Context, out: OutputStream, now: Date) {
         val writer = out.bufferedWriter(Charsets.UTF_8)
-        // 现场快照要跑一次车机本机的 ADB（几秒），先取：摘要里要报它到底取到没取到。
-        val snapshot = HotspotSnapshot.collect(app)
-        writer.write(DiagnosticsReport.header(facts(app, now, snapshot.summary)))
+        writer.write(DiagnosticsReport.header(facts(app, now)))
         writer.write(DiagnosticsReport.section("车机 GPS（本机采集，0.3.31 起默认开启）"))
         writer.write(CarLocationFeed.snapshot(app))
         writer.write("\n")
-        writer.write(DiagnosticsReport.section("网络现场快照（车机本机 ADB，shell 身份；只读，不启停热点、不改设置）"))
-        for (line in snapshot.lines) {
-            writer.write(DiagnosticsReport.redact(line))
-            writer.write("\n")
-        }
         // 0.3.39：认证层那份内存副本单独成段。写进文件的那份受「两份 × 2MB」轮转限制，免码回连 17
         // 的现场只有几行，一旦被后续日志挤掉就白跑一次实车；这里直接从内存取，导出必带。
         val authLines = AuthDiagnostics.recentLines()
@@ -161,11 +148,9 @@ internal object DiagnosticsExport {
         }
     }
 
-    private fun facts(app: Context, now: Date, snapshot: String): List<Pair<String, String>> {
+    private fun facts(app: Context, now: Date): List<Pair<String, String>> {
         val sdk = Build.VERSION.SDK_INT
-        val wireless = WirelessPreferences(app)
         val metrics = app.resources.displayMetrics
-        val missing = WirelessPermissions.missing(sdk) { app.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
         return listOf(
             "导出时间" to SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(now),
             "HiCar" to "${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}，${BuildConfig.BUILD_TYPE}）",
@@ -192,23 +177,10 @@ internal object DiagnosticsExport {
             "发现标识" to discoveryIdFact(app),
             "这一份安装包" to BuildStamp.of(app),
             "系统读得到车机蓝牙地址" to yesNo(DeviceInfo.systemBluetoothAddress() != null),
-            "只用数据线连接" to yesNo(wireless.wiredOnly),
-            "无线方式" to if (wireless.usesWifiDirect) {
-                // 组名写进头部：车主要能拿它对上手机里看到的组名，也对上日志里「组名核对」那一行。
-                "WiFi 直连组（车机建组做组主，试验路；车机 WiFi 关着就建不了组），" +
-                    "固定组名「${wireless.directGroupName}」，${wireless.directGroupPassphrase.length} 位口令"
-            } else {
-                "车机自带热点（车机没开就自动打开）"
-            },
-            "车机热点配置" to hotspotFact(app),
-            "网络现场快照" to snapshot,
-            "自建热点（备选路线）" to HotspotProbe.planBFact(app),
-            "自动连接手机" to yesNo(wireless.connectOnBluetooth),
-            "用无线连成功过的手机" to "${wireless.knownPhones.size} 台",
+            // 0.4.0：只做 USB 有线，无线 / 热点相关项已删除。
             "插线时不再弹窗" to yesNo(UsbAutoConnect.isEnabled(app)),
             "开机自动打开" to yesNo(BootStart.isEnabled(app)),
             "悬浮窗权限" to yesNo(BootStart.canDrawOverlays(app)),
-            "无线缺的权限" to if (missing.isEmpty()) "无" else missing.joinToString("、") { it.substringAfterLast('.') },
             "麦克风（上行）" to micFact(app),
             // 0.3.22：0x8080 / errorCode=17 的直接对照数据（对端 id 前 16 位、写库时刻、真机确认时刻、是否待重配）。
             "配对记录（0x8080 排查）" to pairingFact(app),
@@ -450,41 +422,9 @@ internal object DiagnosticsExport {
     private fun hexBytes(bytes: ByteArray): String =
         bytes.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
 
-    /**
-     * 车机热点配置从哪来的（不含名称与密码明文，只给名称指纹）。
-     *
-     * 这里也把逐路读取经过写进日志：导出诊断时才会重新读一次热点，那时热点往往已经关了，
-     * 车载阅读器缓存里那份早过期，光看头部一句「读不到」判断不了是哪一层被拒。
-     */
-    private fun hotspotFact(app: Context): String {
-        // 导出诊断是车主亲手点的动作（跑在 HiCar-DiagExport 线程上）：允许车机弹一次「允许调试吗」，
-        // 点过允许这枚钥匙就留在车机里，诊断里能直接看到「授权后读到的热点」，也省得每轮都靠电脑 adb 抄。
-        val reading = SoftApConfigReader.read(
-            app,
-            log = { Log.i(TAG, "热点读取：$it") },
-            allowBlockingShell = true,
-            askShellApproval = true,
-        )
-        if (reading == null || reading.networkName.isEmpty() || !reading.confident) {
-            return "读不到：属性、热点配置文件、系统设置条目、系统热点接口都没有给出名称" +
-                "（每一路被拒的原因见日志里以「热点读取」开头的行），" +
-                "车主要去设置页手填车机设置里显示的热点名和密码（连过原厂 HiCar 后每次都不一样）"
-        }
-        val trust = "从车机系统里读到的"
-        val passphrase = if (reading.passphrase.isEmpty()) "口令空（按开放热点报）" else "口令指纹 ${HotspotProbe.digest(reading.passphrase)}"
-        // 加密方式：只开 WPA3 时手机按 WPA2 连永远关联不上，这一条能直接判死因，别只写「频段 + 有没有口令」。
-        val security = LocalHotspotRules.securityOf(reading.securityType)
-        val channel = if (reading.channel > 0) "配置第 ${reading.channel} 信道" else "配置信道没读到"
-        return "${reading.source.label}，${reading.band?.label ?: "频段未知"}，$channel，" +
-            "加密 ${security.label}，名称${HotspotProbe.nameFact(reading.networkName)}，$passphrase，$trust"
-    }
-
     private fun yesNo(value: Boolean) = if (value) "是" else "否"
 
-    /** 热点读取经过写进日志用的 tag，和前台的读取器保持一致。 */
-    private const val TAG = "HiCar-Diagnostics"
-
-    /** 和 [com.pojianhuaidao.hc.wireless.WirelessController] 里用的信任库目录同名（那边是 private，取不到）。 */
+    /** 信任库目录名（0.4.0 起只有有线在用）。 */
     private const val TRUST_DIR = "trust"
 
     private fun describe(e: Throwable): String = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName

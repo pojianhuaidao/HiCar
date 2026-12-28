@@ -48,10 +48,6 @@ import com.pojianhuaidao.hc.connection.ConnectionUiState
 import com.pojianhuaidao.hc.connection.Notice
 import com.pojianhuaidao.hc.connection.Phase
 import com.pojianhuaidao.hc.connection.Step
-import com.pojianhuaidao.hc.wireless.AutoHold
-import com.pojianhuaidao.hc.wireless.WirelessNotice
-import com.pojianhuaidao.hc.wireless.WirelessPhase
-import com.pojianhuaidao.hc.wireless.WirelessUiState
 
 /** 首页上和有线连接有关的操作。 */
 internal class HomeActions(
@@ -68,30 +64,26 @@ internal class HomeActions(
 private val WIDE_CARD_MIN = 640.dp
 
 /**
- * 首页（扫码连接界面）：右边一组是「关闭有线」开关、主题切换、「设置」、「退出」，下面是「连接手机」卡片、页脚。
- * 缺身份参数、或车机 WiFi 要车主自己打开时，卡片上面一条提示，并在醒目的位置用大字提醒「请打开车机WiFi」。
+ * 首页（USB 有线连接界面）：右边一组是主题切换、「设置」、「退出」，下面是「连接手机」卡片、页脚。
+ * 缺身份参数时卡片上面一条提示。
  *
- * 打开应用默认就直接等扫码（MainActivity 进来先开一次无线）。插着数据线时走有线：卡片显示有线状态，
- * 无线那块二维码 / 配对码的位置改成「请用数据线连接手机」。开着右边「关闭有线」时整套有线都不再检测，只用无线。
- * 窄屏整页滚动。
+ * 0.4.0：只做 USB 有线，无线（扫码 / 二维码 / 关闭有线开关）已全部删除。插着数据线时卡片显示有线状态，
+ * 配对时给一排连接码；空闲时提示插线并给「开始连接」。窄屏整页滚动。
  */
 @Composable
 internal fun HomeScreen(
     wired: ConnectionUiState,
-    wireless: WirelessUiState,
     identity: IdentityLoader.Result,
     actions: HomeActions,
-    wirelessActions: WirelessActions,
     onShowProjection: () -> Unit,
     onOpenSettings: () -> Unit,
     onExit: () -> Unit,
 ) {
-    val identityLoaded = identity is IdentityLoader.Result.Loaded
     // 设置是在设置页里改的，回到首页时首页重新组合，这里每次读到的都是新值。
     val wiredState = wired.withoutIdentityNotice()
     // 插着线（或有线正在连）：无线的二维码 / 配对码位置换成「请用数据线连接手机」。
     // 「关闭有线」时插线不归本应用管，照旧显示二维码走无线。
-    val plugged = remember(wired.phase, wireless.phase) { actions.phonePlugged() }
+    val plugged = remember(wired.phase) { actions.phonePlugged() }
     val cable = wired.phase != Phase.IDLE || plugged
     BoxWithConstraints(
         Modifier
@@ -118,13 +110,10 @@ internal fun HomeScreen(
                     Modifier.padding(top = if (compact) 10.dp else 18.dp),
                 )
                 IdentityHomeNotice(identity, Modifier.padding(top = gap))
-                HomeBanners(wiredState, wireless, wirelessActions, Modifier.padding(top = gap))
+                HomeBanners(wiredState, Modifier.padding(top = gap))
                 ConnectCard(
                     wiredState,
-                    wireless,
-                    identityLoaded,
                     actions,
-                    wirelessActions,
                     onShowProjection,
                     cable = cable,
                     fillHeight = fill,
@@ -140,7 +129,7 @@ internal fun HomeScreen(
 }
 
 /**
- * 顶栏：左边应用标记和名称；右边一组是「关闭有线」开关、主题切换、「设置」、「退出」。
+ * 顶栏：左边应用标记和名称；右边一组是主题切换、「设置」、「退出」。
  */
 @Composable
 private fun HomeTopBar(
@@ -164,60 +153,15 @@ private fun HomeTopBar(
     )
 }
 
-/** 顶栏上的「关闭有线」：点一下切换，开着时整块变成提醒色并显示「已关」。 */
-@Composable
-private fun WiredOffToggle(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
-    val compact = LocalCompact.current
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        modifier
-            .heightIn(min = if (compact) 44.dp else 50.dp)
-            .clip(shape)
-            .background(if (checked) Palette.Button else Palette.Card)
-            .border(1.dp, if (checked) Palette.Button else Palette.CardBorder, shape)
-            .selectable(selected = checked, role = Role.Switch, onClick = { onChange(!checked) })
-            .padding(horizontal = if (compact) 10.dp else 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(
-            Glyphs.Plug,
-            contentDescription = null,
-            tint = if (checked) Palette.Warn else Palette.Muted,
-            modifier = Modifier.size(20.dp),
-        )
-        Text(
-            stringResource(R.string.home_wired_off),
-            style = UiType.topButton,
-            color = if (checked) Palette.ButtonText else Palette.Text,
-            maxLines = 1,
-        )
-        // 小开关：左边灰、右边亮，一眼看出现在是不是关了有线。
-        Box(
-            Modifier
-                .size(width = 30.dp, height = 18.dp)
-                .clip(RoundedCornerShape(percent = 50))
-                .background(if (checked) Palette.On else Palette.SwitchOff)
-                .padding(2.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-        ) {
-            Box(Modifier.size(14.dp).clip(CircleShape).background(if (checked) Palette.Background else Palette.Muted))
-        }
-    }
-}
-
 /**
- * 首页的卡片：有线在进行就显示有线的状态，无线在进行就显示无线的（等扫码时是二维码），都没有就提示扫码和「开始连接」。
- * 除了等扫码，都是居中排：大图标、状态、一两句说明、按钮；内容少时在卡片里上下居中，多了能滚动。
- * [cable] 为 true（插着线或有线在连）时，无线那块二维码 / 配对码的位置换成「请用数据线连接手机」。
+ * 首页的卡片：有线在进行就显示有线的状态（配对时给一排连接码），空闲时提示插数据线和「开始连接」。
+ * 都是居中排：大图标、状态、一两句说明、按钮；内容少时在卡片里上下居中，多了能滚动。
+ * 0.4.0：只做 USB 有线，无线那一栏已删除。
  */
 @Composable
 private fun ConnectCard(
     wired: ConnectionUiState,
-    wireless: WirelessUiState,
-    identityLoaded: Boolean,
     actions: HomeActions,
-    wirelessActions: WirelessActions,
     onShowProjection: () -> Unit,
     cable: Boolean,
     fillHeight: Boolean,
@@ -320,44 +264,16 @@ private fun StatusHead(glyph: ImageVector, title: String, titleColor: Color) {
     )
 }
 
-/** 空闲时的小字：车机蓝牙和无线网络，自动连接的情况（只是说明的那些）。要处理的事在上方提示条里。 */
-@Composable
-private fun IdleLines(wireless: WirelessUiState) {
-    Line(stringResource(R.string.wireless_tagline) + " " + wirelessNetworkText(wireless), Palette.Muted)
-    WirelessIdleLines(wireless)
-}
-
 /**
- * 空闲时要车主注意的事，放在卡片上方的琥珀色提示条里：上次连接为什么结束、为什么开始不了、自动连接缺什么
- * （缺的能直接去处理时带一个按钮）。连接进行中这些写在卡片里。
+ * 空闲时要车主注意的事，放在卡片上方的琥珀色提示条里：上次连接为什么结束、为什么开始不了。
+ * 连接进行中这些写在卡片里。
  */
 @Composable
-private fun HomeBanners(
-    wired: ConnectionUiState,
-    wireless: WirelessUiState,
-    actions: WirelessActions,
-    modifier: Modifier,
-) {
-    if (wired.phase != Phase.IDLE || wireless.phase != WirelessPhase.IDLE) return
-    val wiredNotice = wired.notice?.let { noticeText(it) }
-    val wirelessNotice = wireless.notice?.takeUnless { it == WirelessNotice.WiredOnly }?.let { wirelessNoticeText(it) }
-    // 缺身份参数由上面的身份提示卡片说，不重复。
-    val hold = wireless.autoHold?.takeIf { it.needsAction() && it != AutoHold.IDENTITY_MISSING && it != AutoHold.WIRED_ONLY }
-    val holdText = hold?.let { wirelessAutoHoldText(it) }
-    if (wiredNotice == null && wirelessNotice == null && holdText == null) return
+private fun HomeBanners(wired: ConnectionUiState, modifier: Modifier) {
+    if (wired.phase != Phase.IDLE) return
+    val wiredNotice = wired.notice?.let { noticeText(it) } ?: return
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        wiredNotice?.let { WarnBanner(it) }
-        wirelessNotice?.let { WarnBanner(it) }
-        if (hold != null && holdText != null) {
-            val (label, onAction) = when (hold) {
-                AutoHold.OVERLAY_MISSING, AutoHold.UI_NOT_SHOWN ->
-                    stringResource(R.string.home_banner_open_settings) to actions.onOpenSettings
-                AutoHold.BLUETOOTH_OFF -> stringResource(R.string.wireless_action_enable_bt) to actions.onEnableBluetooth
-                AutoHold.PERMISSIONS_MISSING -> stringResource(R.string.wireless_action_grant) to actions.onStart
-                else -> null to null
-            }
-            WarnBanner(holdText, action = label, onAction = onAction)
-        }
+        WarnBanner(wiredNotice)
     }
 }
 
@@ -418,7 +334,7 @@ private fun WiredButtons(state: ConnectionUiState, actions: HomeActions, onShowP
     )
 }
 
-/** 页脚：左边当前模式，右边版本。[wiredOff] 跟着「关闭有线」开关走，关了就是「只用无线」。 */
+/** 页脚：左边当前模式（只有 USB 数据线），右边版本。 */
 @Composable
 private fun HomeFooter(modifier: Modifier = Modifier) {
     val style = UiType.footer(LocalCompact.current)
@@ -435,5 +351,5 @@ private fun HomeFooter(modifier: Modifier = Modifier) {
 
 /** 当前模式一句话：本应用只做有线，固定显示「仅 USB 数据线」。 */
 @Composable
-internal fun modeSummary(@Suppress("UNUSED_PARAMETER") wiredOff: Boolean = false): String =
+internal fun modeSummary(): String =
     stringResource(R.string.home_mode_wired_only)

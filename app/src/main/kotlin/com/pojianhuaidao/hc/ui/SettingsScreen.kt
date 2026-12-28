@@ -45,7 +45,6 @@ import com.pojianhuaidao.hc.BuildConfig
 import com.pojianhuaidao.hc.R
 import com.pojianhuaidao.hc.connection.ScreenSpec
 import com.pojianhuaidao.hc.settings.AppSettings
-import com.pojianhuaidao.hc.trust.PeerRecord
 
 /** 内容宽到这个值才在左边排分类目录。 */
 private val RAIL_MIN = 700.dp
@@ -53,8 +52,7 @@ private val RAIL_MIN = 700.dp
 /**
  * 设置页：顶栏左边「返回」和「设置」，正中深浅色切换，右边一句生效说明。宽屏左边是分类目录（画面、连接方式、启动、
  * 声音、方向盘按键、诊断），右边只显示选中的那一类；窄屏不排目录，各组从上到下排一列。版本行在最下面。
- * 大部分设置下次连接时生效，个别项（自动连接、开机启动等）在各自说明里写了；回首页时有连接正用着旧设置会弹框提醒
- * （见 [com.pojianhuaidao.hc.settings.ReconnectReminder]）。
+ * 大部分设置下次连接时生效，个别项（自动连接、开机启动等）在各自说明里写了。
  *
  * 每个小节是独立的 composable，画一个分组（[SettingsGroup]）或分组里的一行；新加的行放进对应的分组里，
  * 新的分组放进 [SettingsCategory] 和 [CategoryContent]。
@@ -63,13 +61,8 @@ private val RAIL_MIN = 700.dp
 internal fun SettingsScreen(
     settings: AppSettings,
     screen: ScreenSpec,
-    systemBluetoothAddress: String?,
-    devices: List<PeerRecord>,
-    onAddDevice: () -> Unit,
-    onForgetDevice: (PeerRecord) -> Unit,
     onBack: () -> Unit,
 ) {
-    val wireless = rememberWirelessSettingsState()
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -80,7 +73,7 @@ internal fun SettingsScreen(
         val side = if (maxWidth >= Dimens.WIDE_PAGE_MIN) Dimens.PageSide else Dimens.PageSideNarrow
         val rail = maxWidth - side * 2 >= RAIL_MIN
         val content: @Composable ColumnScope.(SettingsCategory) -> Unit = { category ->
-            CategoryContent(category, settings, screen, systemBluetoothAddress, wireless, devices, onAddDevice, onForgetDevice)
+            CategoryContent(category, settings, screen)
         }
         CompositionLocalProvider(LocalCompact provides compact) {
             Column(
@@ -90,7 +83,7 @@ internal fun SettingsScreen(
             ) {
                 SettingsTopBar(onBack, showHint = rail, Modifier.padding(top = if (compact) 10.dp else 18.dp))
                 if (rail) {
-                    var selected by rememberSaveable { mutableStateOf(SettingsCategory.DEVICES) }
+                    var selected by rememberSaveable { mutableStateOf(SettingsCategory.STARTUP) }
                     Row(
                         Modifier
                             .weight(1f)
@@ -148,9 +141,6 @@ internal fun SettingsScreen(
 
 /** 设置的分类：左边目录的一项，对应一个分组。 */
 private enum class SettingsCategory(val label: Int) {
-    // 0.3.59：「已配对手机」独立成一类放在最前。此前它挂在「启动与连接」里，车主翻遍设置也找不到
-    // 车机记住的手机在哪、更不知道能删。
-    DEVICES(R.string.settings_devices_title),
     PICTURE(R.string.settings_group_picture),
     STARTUP(R.string.settings_category_startup),
     AUDIO(R.string.settings_audio),
@@ -160,7 +150,6 @@ private enum class SettingsCategory(val label: Int) {
 }
 
 private fun SettingsCategory.glyph(): ImageVector = when (this) {
-    SettingsCategory.DEVICES -> Glyphs.Phone
     SettingsCategory.PICTURE -> Glyphs.Monitor
     SettingsCategory.STARTUP -> Glyphs.Power
     SettingsCategory.AUDIO -> Glyphs.Speaker
@@ -175,19 +164,8 @@ private fun CategoryContent(
     category: SettingsCategory,
     settings: AppSettings,
     screen: ScreenSpec,
-    systemBluetoothAddress: String?,
-    wireless: WirelessSettingsState,
-    devices: List<PeerRecord>,
-    onAddDevice: () -> Unit,
-    onForgetDevice: (PeerRecord) -> Unit,
 ) {
     when (category) {
-        SettingsCategory.DEVICES ->
-            ConnectedDevicesSection(
-                devices = devices,
-                onAddDevice = onAddDevice,
-                onForgetDevice = onForgetDevice,
-            )
         SettingsCategory.PICTURE -> PictureSettingsSection(settings, screen)
         SettingsCategory.STARTUP -> BootStartSettingsSection()
         SettingsCategory.AUDIO -> AudioSettingsSection()

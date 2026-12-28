@@ -205,27 +205,6 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- 无线投屏的前台服务：只由本应用自己启动。 -->
-        <service
-            android:name=".wireless.WirelessService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-
-        <!--
-            蓝牙连上自动连接：手机的经典蓝牙连上 / 断开车机时，由系统广播叫醒本应用。默认不启用，设置里打开
-            「蓝牙连上自动连接」（且没开「只用数据线连接」）时才启用，免得连别的蓝牙设备也把本应用拉起来。
-            这两个广播只有系统能发，所以导出也无妨（不导出的话系统蓝牙进程发的广播收不到）。
-        -->
-        <receiver
-            android:name=".wireless.BluetoothConnectionReceiver"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
-                <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
-            </intent-filter>
-        </receiver>
-
         <!--
             检查更新的闹钟到点叫醒本应用（每天一次，见 update.UpdateScheduler）：只接本应用自己排的闹钟，不导出。
         -->

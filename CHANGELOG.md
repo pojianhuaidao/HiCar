@@ -1,5 +1,21 @@
 > 版本号说明：0.3.62 / 0.3.63 / 0.3.64 已由 12-20 的另一条工作线占用（`8407b7f`、`d3c1b89`、`3a91587`、`004adef`，未并入 `main`，`output/` 里也有同名旧 APK：`HiCar-0.3.62-release-8407b7f.apk`、`HiCar-0.3.63-release-3a91587.apk`）。本线接着 0.3.61 往下修，占 0.3.65，避免现场混包。
 
+## 0.4.0（纯 USB 有线：app 层无线代码整体删除）
+
+按车主口径收敛为「官方 HiCar 无线版的补充件，只做 USB 数据线」：无线扫码、蓝牙回连、车机热点那一整套从 app 层物理删除，只留 USB 有线 + 有线认证（PIN 配对必留），不再抢无线的蓝牙与 WiFi 资源。
+
+- 删除（无线调度与平台外壳，app 层）：`wireless/` 下的 WirelessController、WirelessService、WirelessStartFlow、WirelessState、WirelessNetworkPlan、WirelessPermissions、WirelessPlatformExecutor、ReconnectBeacon、ReconnectBeaconMachine、ReconnectPolicy、LePairing、LePairingSession、SleepSignals、StsVariantStore、WifiRestore、BluetoothConnectionReceiver；`wifi/` 下的 AdbHelper、AdbHelperAndroid、AdbShellAndroid、CarHotspotAuto(Android)、ScanPause(Android)、ShellHotspotProbe、ShellSoftApRebuild、ShellWifiSwitch 与四个反射入口 Main。
+- 删除（界面）：WirelessScreen、WirelessSettingsSection、WirelessTexts、WirelessNetworkViews、CarHotspotAutoSettingsSection、CarHotspotRebuildSettingsSection、LePairingSettingsSection、ScanPauseSettingsSection、ReconnectReminderDialog、ConnectedDevicesSection（「已配对手机」页随无线数据源一起下线）、BluetoothSettingsSection。
+- 删除（设置与诊断）：WirelessPreferences、WirelessNetworkPreferences、ReconnectReminder、CarHotspotAutoReader、HotspotSnapshot、AppExit（退出时重开车机热点）；诊断报告去掉「只用数据线连接 / 无线方式 / 车机热点配置 / 网络现场快照 / 自建热点 / 自动连接手机 / 用无线连成功过的手机 / 无线缺的权限」与热点指纹、热点逐路读取那一段。
+- 删除（清单声明）：主清单的 `.wireless.WirelessService`、`.wireless.BluetoothConnectionReceiver`；debug 清单的 `.demo.ReconnectNowActivity`（仅调试的主动回连入口，连同实现文件一起删）。
+- 简化（首页）：「关闭有线」开关与无线那一栏删除，卡片只显示有线状态；空闲态沿用「等待插线」+ 插线提示；页脚固定「仅 USB 数据线」；未插线时的琥珀提示条只留有线自己的结束原因。
+- 简化（连接主界面）：去掉无线让出（`yieldToWired`）、启动自动扫码（`startDefaultScan`）、熄火判断（`SleepSignals`）、两种连接互斥判断；开机分支只剩「等插线 / 等系统插线拉起」；退出应用不再等无线收手、不再重开车机热点，只停连接、结束后台进程。
+- 保留（一行未动）：`platform/usb`、`platform/net`、`core/auth` 有线认证（PIN 配对与 STS 全流程、报文形态与 0.3.75 逐字节一致）、`core/dmsdp`、`core/hisight`、`core/session` 的 ReceiverSession、`app/connection` 有线状态机与 UsbAutoConnect、开机自启与「开机后台等插线」静默链路。
+- 本版未动（后续再清）：`core/nearby` 的 BLE 广播与 GATT、`core/session` 的 WirelessReceiverSession/WirelessRunnerBridge、`platform/wifi`、`platform/bluetooth`——这几块要先逐文件确认有线控制通道有没有引用，车机当前失联不能回归，先不冒险删。
+- 版本：`versionCode = 376`，`versionName = "0.4.0"`。
+
+上车口径：装本包 → 设置里确认「开机自动打开」「开机后台等插线」都是开的 → 插数据线即连（首次仍要 PIN 配对、同意 VPN 授权与通知权限）→ 拔线即停。首页不再有扫码 / 二维码 / 关闭有线开关。
+
 ## 0.3.75（应答回带对端服务身份；修 peerUserType 字符串解析）
 
 12-28 12:17 诊断日志（`hicar-diagnostics-20261228-121742.txt`，0.3.74 包，7467 行）把 0.3.74 的三处留证读成了结论：12:17:09 `PIN_PAIRING` 配对落库成功、真机首帧视频；12:17:37 断开重连 `TRUSTED_RECONNECT` → 12:17:38 `0x8080 / errorCode=17`，与 07:28 那趟完全同形，第三趟仍是「重配救不回 authId 关联」。
