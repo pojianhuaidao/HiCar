@@ -17,6 +17,7 @@
  */
 package com.pojianhuaidao.hc.core.auth.hichain
 
+import com.pojianhuaidao.hc.core.auth.AuthDiagnostics
 import com.pojianhuaidao.hc.core.common.MalformedMessageException
 import com.pojianhuaidao.hc.core.common.toHex
 import kotlinx.serialization.json.JsonObject
@@ -145,6 +146,17 @@ internal class StsStartRequest(
      * 长度不一致就会被当成认证失败（审计报告第 6 节）。取值区间外的值按缺失处理，沿用默认长度。
      */
     val keyLength: Int? = null,
+    /**
+     * 0.3.74：对端在开始请求里带来的服务身份字段。车机用它做两件事：
+     * 1) 诊断日志里如实落一行「手机这趟到底发了什么」，下一轮定位不用再猜；
+     * 2) 应答里把带了的字段原样镜像回去，让手机侧 `generate_service_id` 有 service type 可解析
+     *    （12-27 手机 hilog：`generate_service_id Service type length is: 0` → 后面才 `not found by authId`）。
+     */
+    val pkgName: String? = null,
+    val serviceType: String? = null,
+    val peerUserType: Int? = null,
+    /** 对端自带 authId 的报文字面量（未解码），只看长度：64 字符=32 字节二进制，128 字符=64 字节。 */
+    val peerAuthIdText: String? = null,
 )
 
 internal class StsEndRequest(val authData: ByteArray)
@@ -195,17 +207,31 @@ internal object HiChainParse {
     fun exchange(payload: JsonObject): ExchangeMessage = ExchangeMessage(payload.requireExchangeCipher())
 
     fun authStartRequest(payload: JsonObject): StsStartRequest {
+        // 0.3.74：手机这条开始请求的原始 payload 整条留证（截 2000 字符），未知字段也不再丢。
+        val raw = runCatching { CompactJson.write(payload) }.getOrDefault("")
+        AuthDiagnostics.emit("STS 开始请求原文(${raw.length}字符)=${raw.take(2000)}")
         val op = payload.requireOperationCode()
         val challenge = payload.requireHex("challenge", HiChainLimits.CHALLENGE)
         val epk = payload.requireHex("epk", HiChainLimits.STS_EPK)
-        // pkgName、peerAuthId、peerUserType：车机一侧不用，缺失或格式不对也不拒收。
+        // pkgName、peerAuthId、peerUserType：车机一侧不依赖它们，缺失或格式不对也不拒收；
+        // 0.3.74 起把手机真带了的值记下来并镜像回应答（见 StsStartRequest 上的说明）。
         // keyLength 0.3.26 起按请求取值（见 StsStartRequest.keyLength），区间外仍按缺失处理。
         // 实测手机（含官方 C 参考实现的向量）发的是字符串 `"keyLength":"16"`，不是 JSON 数字，
         // 所以两种写法都要认，否则等于没读这个字段。
         val keyLength = (payload.stringValue("keyLength")?.toIntOrNull() ?: payload.intValue("keyLength"))
             ?.takeIf { it in HiChainLimits.KEY_LENGTH_MIN..HiChainLimits.KEY_LENGTH_MAX }
         val (current, minimum) = payload.requireVersion()
-        return StsStartRequest(current, minimum, op, challenge, epk, keyLength)
+        val pkgName = payload.stringValue("pkgName")?.takeIf { it.isNotEmpty() }
+        val serviceType = payload.stringValue("serviceType")?.takeIf { it.isNotEmpty() }
+        val peerUserType = payload.intValue("peerUserType")?.takeIf { it >= 0 }
+        val peerAuthIdText = payload.stringValue("peerAuthId")?.takeIf { it.isNotEmpty() }
+        return StsStartRequest(
+            current, minimum, op, challenge, epk, keyLength,
+            pkgName = pkgName,
+            serviceType = serviceType,
+            peerUserType = peerUserType,
+            peerAuthIdText = peerAuthIdText,
+        )
     }
 
     fun authAckRequest(payload: JsonObject): StsEndRequest = StsEndRequest(payload.requireHex("authData", HiChainLimits.AUTH_DATA))
@@ -260,7 +286,11 @@ internal object HiChainBuild {
     fun exchangeResponse(cipher: ByteArray): String =
         "{\"message\":${HiChainCode.EXCHANGE_RESPONSE},\"payload\":{\"exAuthInfo\":\"${hex(cipher)}\"}}"
 
-    /** [peerUserType] 是发送方自己的角色：车机为 0（配件），以字符串形式写出。 */
+    /**
+     * [peerUserType] 是发送方自己的角色：车机为 0（配件），以字符串形式写出。
+     *
+     * 0.3.74：曾加过 mirror 参数把对端服务身份追回 payload，被 C 参考向量反证（原厂车机只回 7 个字段）后撤回。
+     */
     fun authStartResponse(
         authData: ByteArray,
         challenge: ByteArray,

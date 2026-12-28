@@ -332,7 +332,13 @@ internal class StsServer(
         if (base.state == ProtocolState.INIT) {
             myChallenge = random.draw(KeyAgreementConst.CHALLENGE_LENGTH)
         }
-        val text = HiChainBuild.authStartResponse(authData, myChallenge, selfEphemeralPublic, salt, selfId, PEER_USER_TYPE_ACCESSORY)
+        // 0.3.74 曾打算把手机请求里的服务身份镜像回应答，被 C 参考向量反证后撤回：
+        // 向量里手机开始请求带 pkgName/serviceType，而原厂车机应答只回 7 个字段，镜像会偏离原厂形态；
+        // 何况手机侧 `generate_service_id Service type length is: 0` 是它自己取不到 service type，
+        // 回读车机的镜像改不了这一条。应答保持 0.3.73 形态，请求字段只落日志留证。
+        val text = HiChainBuild.authStartResponse(
+            authData, myChallenge, selfEphemeralPublic, salt, selfId, PEER_USER_TYPE_ACCESSORY,
+        )
         base.setState(ProtocolState.START_RESPONSE)
         cachedStartResponse = text
         startResponseSent = true
@@ -353,6 +359,14 @@ internal class StsServer(
                 "authData(${authData.size}B)=${authData.diagHex()} " +
                 "selfPublicKey(${identity.publicKey.size}B)=${identity.publicKey.diagHex()} " +
                 "selfAuthId(${identity.authId.size}B)=${identity.authId.diagHex()}",
+        )
+        // 0.3.74：手机这趟到底带没带服务身份、authId 是什么形态，一行落定，下一轮不用再靠推断。
+        AuthDiagnostics.emit(
+            "STS-START 对端请求字段 pkgName=${request.pkgName ?: "-"} " +
+                "serviceType=${request.serviceType ?: "-"} " +
+                "peerUserType=${request.peerUserType ?: "-"} " +
+                "peerAuthId原文长度=${request.peerAuthIdText?.length ?: 0} " +
+                "应答字段=authData+challenge+epk+salt+version+peerAuthId+peerUserType",
         )
         return text
     }

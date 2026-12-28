@@ -21,6 +21,7 @@ import com.pojianhuaidao.hc.core.auth.crypto.Ed25519Keys
 import com.pojianhuaidao.hc.core.auth.crypto.Modp
 import com.pojianhuaidao.hc.core.auth.crypto.X25519Keys
 import com.pojianhuaidao.hc.core.auth.hichain.AuthIdForms
+import com.pojianhuaidao.hc.core.auth.hichain.CompactJson
 import com.pojianhuaidao.hc.core.auth.hichain.ExchangeMessage
 import com.pojianhuaidao.hc.core.auth.hichain.ExchangeServer
 import com.pojianhuaidao.hc.core.auth.hichain.HcFailure
@@ -539,6 +540,18 @@ class KotlinAccessoryAuthenticator(
     }
 
     private fun deserialize(code: Int, root: JsonObject): Parsed {
+        // 0.3.74：配对阶段（PAKE / 交换）的原文一直没留证。手机侧那句
+        // `addMultiMembersExt [HICHAIN] fail ... ret:8195` 与 `not found by authId`
+        // 要看它这一步到底带了什么（pkgName / serviceType / 设备信息），缺了只能靠猜。
+        // 只落这三类请求，STS 有专行，避免日志翻倍。
+        if (code == HiChainCode.PAKE_REQUEST || code == HiChainCode.PAKE_CLIENT_CONFIRM ||
+            code == HiChainCode.EXCHANGE_REQUEST
+        ) {
+            val raw = runCatching { CompactJson.write(root) }.getOrDefault("")
+            AuthDiagnostics.emit(
+                "配对报文原文(0x${Integer.toHexString(code)}，${raw.length}字符)=${raw.take(2000)}",
+            )
+        }
         // 原库把 -1 当作「没取到 message」；payload 字段缺失也在识别消息类型之前就失败。
         if (code == -1) throw HcFailure(HcError.BUILD_OBJECT_FAILED)
         val payloadElement = root.field("payload") ?: throw HcFailure(HcError.BUILD_OBJECT_FAILED)

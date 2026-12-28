@@ -166,6 +166,49 @@ class HiChainMessagesTest {
         assertEquals(JsonPrimitive("中\"文").toString(), CompactJson.quote("中\"文"))
     }
 
+    /**
+     * 0.3.74：手机开始请求里的服务身份要留得住（下一轮不必再推断手机到底带了什么），
+     * 但应答仍按原厂形态只回 7 个字段——镜像方案被 C 参考向量反证后撤回。
+     */
+    @Test
+    fun authStartRequestKeepsServiceIdentityForDiagnostics() {
+        val request = obj(
+            "{\"operationCode\":2,\"challenge\":\"${"1A".repeat(16)}\",\"epk\":\"${"2B".repeat(32)}\"," +
+                "\"keyLength\":\"16\",\"version\":{\"currentVersion\":\"1.0.0\",\"minVersion\":\"1.0.0\"}," +
+                "\"peerAuthId\":\"${"4D".repeat(32)}\",\"peerUserType\":1," +
+                "\"pkgName\":\"com.huawei.hicar\",\"serviceType\":\"4558414D504C45\"}",
+        )
+        val parsed = HiChainParse.authStartRequest(request)
+        assertEquals("com.huawei.hicar", parsed.pkgName)
+        assertEquals("4558414D504C45", parsed.serviceType)
+        assertEquals(1, parsed.peerUserType)
+        assertEquals(64, parsed.peerAuthIdText?.length)
+
+        // 手机没带服务身份：一律 null，不影响原有字段解析。
+        val bare = HiChainParse.authStartRequest(
+            obj(
+                "{\"operationCode\":2,\"challenge\":\"${"1A".repeat(16)}\",\"epk\":\"${"2B".repeat(32)}\"," +
+                    "\"version\":{\"currentVersion\":\"1.0.0\",\"minVersion\":\"1.0.0\"}}",
+            ),
+        )
+        assertNull(bare.pkgName)
+        assertNull(bare.serviceType)
+        assertNull(bare.peerUserType)
+        assertNull(bare.peerAuthIdText)
+
+        // 应答形态与 0.3.73 一致：只有原厂那 7 个字段，不追加对端服务身份。
+        val answer = HiChainBuild.authStartResponse(
+            byteArrayOf(1), ByteArray(16), ByteArray(32), ByteArray(16), ByteArray(32), 0,
+        )
+        assertEquals(
+            "{\"authForm\":0,\"message\":32785,\"payload\":{\"authData\":\"01\"," +
+                "\"challenge\":\"${"00".repeat(16)}\",\"epk\":\"${"00".repeat(32)}\"," +
+                "\"salt\":\"${"00".repeat(16)}\",\"version\":{\"currentVersion\":\"1.0.0\",\"minVersion\":\"1.0.0\"}," +
+                "\"peerAuthId\":\"${"00".repeat(32)}\",\"peerUserType\":\"0\"}}",
+            answer,
+        )
+    }
+
     @Test
     fun parseJsonObjectRejectsNonObjects() {
         assertFailsWith<MalformedMessageException> { parseJsonObject("[]", "x") }

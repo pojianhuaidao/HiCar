@@ -1,5 +1,18 @@
 > 版本号说明：0.3.62 / 0.3.63 / 0.3.64 已由 12-20 的另一条工作线占用（`8407b7f`、`d3c1b89`、`3a91587`、`004adef`，未并入 `main`，`output/` 里也有同名旧 APK：`HiCar-0.3.62-release-8407b7f.apk`、`HiCar-0.3.63-release-3a91587.apk`）。本线接着 0.3.61 往下修，占 0.3.65，避免现场混包。
 
+## 0.3.74（配对阶段原文留证；STS 请求字段落日志，镜像方案被向量反证撤回）
+
+12-28 07:30 诊断日志（`hicar-diagnostics-20261228-073001.txt`，0.3.73 现场，6489 行）把 0.3.73 的待办跑完了：07:29:22 手机删记录后重新 PIN 配对，`[2] Authenticated(PIN_PAIRING)` → 建直连组 5745MHz → `VideoStarted(2400x896@60)`，投屏跑通；07:29:55 断开重连，`[3] AuthStarted(TRUSTED_RECONNECT)` → `收到 0x8080，不回` → `免码回连被手机拒绝（errorCode=17）`。也就是说**重配之后免码回连仍然 17**，0.3.73 的「不作废、不重拨、不推进」行为符合预期，结论落在「重配救不回 authId 关联」这一层。
+
+- 撤回（镜像服务身份）：本轮先按 12-27 hilog 的 `generate_service_id Service type length is: 0` 试着把手机开始请求里的 `pkgName` / `serviceType` 镜像回 `0x8011` 应答，被 C 参考向量反证——向量里手机开始请求带 `pkgName/serviceType`，而原厂车机应答只回 `authData/challenge/epk/salt/version/peerAuthId/peerUserType` 七个字段，镜像会让报文偏离原厂形态；何况那句 length 0 是手机自己取不到 service type，回读车机镜像改不了它。改动已撤回，`authStartResponse` 保持 0.3.73 的报文形态。
+- 新增（STS 请求字段落日志）：`StsStartRequest` 增加 `pkgName / serviceType / peerUserType / peerAuthIdText` 四个只读字段，`HiChainParse.authStartRequest` 解析时保留（手机不带就是 null，不影响原有字段解析与拒收口径）；`KeyAgreement.startResponse` 落一行「STS-START 对端请求字段 …」。下一轮不必再靠推断「手机到底带没带服务身份」。
+- 新增（STS 开始请求原文）：`authStartRequest` 把手机这条请求整条原文按 2000 字符截断落诊断，未知字段不再被解析器丢掉。
+- 新增（配对阶段原文）：`KotlinAccessoryAuthenticator.deserialize` 对 `0x0001 PAKE`、`0x0002 PAKE 确认`、`0x0003 交换` 三类请求各落一行原文（同样截 2000 字符）。手机侧 `addMultiMembersExt [HICHAIN] fail ... ret:8195`、`get meta node info fail` 要看的就是这一步它带了什么，此前一直没有留证。
+- 测试（单测随改）：`HiChainMessagesTest` 用例改为 `authStartRequestKeepsServiceIdentityForDiagnostics`——验证四个字段能被解析保留、手机不带时一律 null、应答仍逐字等于原厂七字段形态。
+- 版本：`versionCode = 374`，`versionName = "0.3.74"`。
+
+上车口径：装本包 → 手机删掉车机记录 → 重新 PIN 配对待投屏跑通 → 断开让车机自动免码回连（预期仍 17）→ 设置 → 诊断 → 导出日志。要看三处新证据：`配对报文原文(0x1/0x2/0x3…)`、`STS 开始请求原文(…字符)=`、`STS-START 对端请求字段 pkgName=… serviceType=…`。这三条决定下一层是「手机侧 serviceId / meta node 建不起来」还是「本机下发的服务身份形态不对」。
+
 ## 0.3.73（关掉 STS 口径穷举，口径钉在锚点，供手机重配验证）
 
 - 关闭（默认关掉口径穷举）：`StsProofVariants.sweepEnabled` 默认 `false`（单测用 `-Dhicar.stsSweep=true` 打开）。12 套口径已由 0.3.71 十二个固定口径包逐个证伪，车上再自动重拨只会烧测试轮次，还会把「重配后 authId 是否同形」这条证据搅混。
