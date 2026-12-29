@@ -1,5 +1,15 @@
 > 版本号说明：0.3.62 / 0.3.63 / 0.3.64 已由 12-20 的另一条工作线占用（`8407b7f`、`d3c1b89`、`3a91587`、`004adef`，未并入 `main`，`output/` 里也有同名旧 APK：`HiCar-0.3.62-release-8407b7f.apk`、`HiCar-0.3.63-release-3a91587.apk`）。本线接着 0.3.61 往下修，占 0.3.65，避免现场混包。
 
+## 0.4.1（依赖瘦身：删 zxing、开 R8 裁剪）
+
+0.4.0 包 11.11 MB，拆开看 dex 占 9.00 MB（81.4%），其中本工程自己的类只有 1744 个（8.9%），其余全是第三方：Compose 约 8667 类、BouncyCastle 约 4262 类、zxing 291 类。横向对比原厂 HiCar 2.1（6.85 MB，dex 4.72 MB）：原厂用 androidx.appcompat/constraintlayout 传统 View 体系，**不含** Compose、BouncyCastle、zxing、coroutines、serialization。据此按「实际使用面」裁掉两处真多余的部分。
+
+- 删除（zxing）：0.4.0 删掉无线界面后，ui/QrCode.kt（QrCodes.encode / QrCodeImage）已无任何调用方，只有测试在用；连同 QrCodesTest、libs.versions.toml 的 zxing 版本与 zxing-core 库条目、pp/build.gradle.kts 的依赖声明一并删除。二维码内容生成（core/nearby/PairingQrCode）是纯字符串拼装，不依赖 zxing，未受影响。
+- 启用（release 代码裁剪）：isMinifyEnabled = true + isShrinkResources = true，规则文件新增 pp/proguard-rules.pro。策略是**只裁剪、不混淆**：-dontobfuscate 保留类名与方法名，-keepattributes 保留行号与异常表，车机现场抓到的崩溃堆栈与日志类名照旧可读。默认规则用 proguard-android.txt（不做额外优化），进一步降低对认证与协议时序的影响。
+- 保留规则（proguard-rules.pro）：入口只兜 MainActivity 与 startup/** 的类名；core/** 只保类名不保成员（允许裁未用代码、日志类名不丢）；BouncyCastle 只 -keep 实际用到的 org.bouncycastle.math.ec.rfc7748.**（X25519）与 fc8032.**（Ed25519），其余含 pqc/picnic 那 1.2 MB 数据文件全部裁掉；kotlinx.serialization.json.** 兜底保留。本工程没有 @Serializable 数据类、也没接序列化编译器插件，因此不需要序列化器保留规则。
+- 预期体积：BouncyCastle 裁剪与 zxing 移除合计约 3 MB 以上，目标从 11 MB 降到 7~8 MB 区间（以 CI 实际产物为准）。
+- 风险与验证：R8 会介入 core/auth 认证链路的可达性分析（代码未改）。装车后必须验证：首次 PIN 配对能出连接码并配对成功、插线投屏正常、拔线重插可再连、设置页与诊断页正常。若出现认证异常，回退手段是把 isMinifyEnabled 改回 alse 重出包，源码无需回滚。
+- 版本：ersionCode = 377，ersionName = "0.4.1"。
 ## 0.4.0（纯 USB 有线：app 层无线代码整体删除）
 
 按车主口径收敛为「官方 HiCar 无线版的补充件，只做 USB 数据线」：无线扫码、蓝牙回连、车机热点那一整套从 app 层物理删除，只留 USB 有线 + 有线认证（PIN 配对必留），不再抢无线的蓝牙与 WiFi 资源。

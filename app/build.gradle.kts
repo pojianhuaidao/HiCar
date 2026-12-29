@@ -1,4 +1,4 @@
-﻿import java.util.Properties
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -58,8 +58,8 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         // versionCode = 主版本 × 10000 + 次版本 × 100 + 补丁号。
-        versionCode = 376
-        versionName = "0.4.0"
+        versionCode = 377
+        versionName = "0.4.1"
         // 0.3.71：STS 证明签名口径。正式包 -1 = 不固定（车上自己按 12 套穷举）；
         // 固定口径测试包的 flavor 会把它覆盖成具体某一套（见文件末尾 stsVariants 段）。
         buildConfigField("int", "STS_VARIANT", "-1")
@@ -112,8 +112,14 @@ android {
             signingConfig = signingConfigs.findByName("fixedDebug") ?: signingConfigs.findByName("debug")
         }
         release {
-            // 代码压缩等协议层稳定后再开；开之前要先补齐保留规则。
-            isMinifyEnabled = false
+            // 0.4.1：开代码裁剪（R8）+ 资源收缩。规则见 proguard-rules.pro：
+            // 只裁剪不混淆（-dontobfuscate），类名与行号保留，崩溃堆栈照旧可读。
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.findByName("release")
         }
     }
@@ -160,8 +166,6 @@ dependencies {
     implementation(project(":platform"))
     // 连接状态用 StateFlow 交给界面。
     implementation(libs.kotlinx.coroutines.core)
-    // 无线连接页显示配对二维码（Apache-2.0）。
-    implementation(libs.zxing.core)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
