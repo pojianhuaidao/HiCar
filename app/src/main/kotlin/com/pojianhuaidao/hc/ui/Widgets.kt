@@ -927,3 +927,33 @@ private fun Modifier.hideFirstDivider(): Modifier = layout { measurable, constra
 }
 
 private val DIVIDER_INSET = 20.dp
+
+
+/** 首页卡片里文字是否居中（状态页居中，宽屏等扫码时右栏靠左）。0.4.0 起由首页独占。 */
+internal val LocalCenteredText = compositionLocalOf { false }
+
+/** 卡片里的一两句正文。 */
+@Composable
+internal fun BodyText(text: String, color: Color = Palette.Text2) {
+    val center = LocalCenteredText.current
+    Text(
+        text,
+        style = UiType.cardText(LocalCompact.current),
+        color = color,
+        textAlign = if (center) TextAlign.Center else TextAlign.Start,
+        modifier = if (center) Modifier.fillMaxWidth() else Modifier,
+    )
+}
+
+/** 卡片里的一行小字（说明、提醒）。 */
+@Composable
+internal fun Line(text: String, color: Color) {
+    val center = LocalCenteredText.current
+    Text(
+        text,
+        style = UiType.hint,
+        color = color,
+        textAlign = if (center) TextAlign.Center else TextAlign.Start,
+        modifier = Modifier.padding(top = 8.dp).then(if (center) Modifier.fillMaxWidth() else Modifier),
+    )
+}
